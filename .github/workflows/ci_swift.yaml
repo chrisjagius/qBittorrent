@@ -1,0 +1,37 @@
+name: CI - Swift
+
+on:
+  pull_request:
+    paths:
+      - 'Swift/**'
+      - '.github/workflows/ci_swift.yaml'
+  push:
+    paths:
+      - 'Swift/**'
+      - '.github/workflows/ci_swift.yaml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: ${{ github.head_ref != '' }}
+
+jobs:
+  check:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun swift --version
+          xcrun swift-format --version
+
+      - name: Lint, build and test
+        run: ./Swift/check.sh
