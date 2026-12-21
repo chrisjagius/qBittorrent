@@ -1,3 +1,29 @@
-/.build/
-/.swiftpm/
+# Swift Package Manager
+.build/
+
+# Xcode (including SwiftPM workspaces)
+DerivedData/
 xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.xcscmblueprint
+
+# Build products
+*.app
+*.dSYM
+*.dSYM.zip
+*.xcarchive
+
+# Testing and code coverage
+*.xcresult
+*.profdata
+*.profraw
+
+# Instruments
+*.trace
+
+# Distribution and signing
+*.pkg
+*.p12
+*.mobileprovision
+*.provisionprofile
