@@ -1,0 +1,14 @@
+--- a/include/libtorrent/aux_/session_impl.hpp
++++ b/include/libtorrent/aux_/session_impl.hpp
+@@ -18,0 +19 @@
++#include <atomic>
+@@ -262,2 +263,2 @@
+-		// non-atomic is fine: listen_socket_t is only ever constructed on
+-		// the network thread.
++		// Each session has its own network thread. The process-wide counter
++		// allocates IDs only and does not publish any socket state.
+@@ -266,2 +267,2 @@
+-			static std::uint32_t next = 0;
+-			return ++next;
++			static std::atomic<std::uint32_t> next {0};
++			return next.fetch_add(1, std::memory_order_relaxed) + 1;

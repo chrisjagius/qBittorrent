@@ -1,0 +1,3 @@
+[submodule "Swift/Dependencies/libtorrent"]
+	path = Swift/Dependencies/libtorrent
+	url = https://github.com/arvidn/libtorrent.git

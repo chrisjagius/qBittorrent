@@ -4,10 +4,12 @@ on:
   pull_request:
     paths:
       - 'Swift/**'
+      - '.gitmodules'
       - '.github/workflows/ci_swift.yaml'
   push:
     paths:
       - 'Swift/**'
+      - '.gitmodules'
       - '.github/workflows/ci_swift.yaml'
 
 permissions:
@@ -20,7 +22,11 @@ concurrency:
 jobs:
   check:
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [release, address, thread]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,13 +39,19 @@ jobs:
           xcrun swift --version
           xcrun swift-format --version
 
-      - name: Install the native engine
-        run: brew install libtorrent-rasterbar pkgconf
+      - name: Fetch the pinned engine and its required dependency
+        run: |
+          git submodule update --init --depth 1 -- Swift/Dependencies/libtorrent
+          git -C Swift/Dependencies/libtorrent submodule update --init --depth 1 -- deps/try_signal
+
+      - name: Install build tools and Boost headers
+        run: brew install cmake ninja boost
 
       - name: Lint, build and test
-        run: ./Swift/check.sh
+        run: ./Swift/check.sh ${{ matrix.mode }}
 
       - name: Exercise the signed sandbox host
+        if: matrix.mode == 'release'
         working-directory: Swift
         run: |
           ./Sandbox/build.sh

@@ -9,31 +9,31 @@ let safetySettings: [SwiftSetting] = [
 ]
 
 #if arch(arm64)
-  let homebrew = "/opt/homebrew"
+  let architecture = "arm64"
+#elseif arch(x86_64)
+  let architecture = "x86_64"
 #else
-  let homebrew = "/usr/local"
+  #error("Unsupported macOS build host")
 #endif
 
-// Mirror the shared library's public compile definitions from libtorrent-rasterbar.pc.
-let engineSettings: [CXXSetting] =
-  [
-    .unsafeFlags(["-isystem", "\(homebrew)/include"]),
-    .define("TORRENT_ABI_VERSION", to: "2"),
-  ]
-  + [
-    "TORRENT_LINKING_SHARED", "BOOST_ASIO_NO_DEPRECATED", "BOOST_SYSTEM_USE_UTF8",
-    "TORRENT_USE_OPENSSL", "TORRENT_USE_LIBCRYPTO", "TORRENT_SSL_PEERS",
-    "OPENSSL_NO_SSL2", "OPENSSL_NO_SSL3", "OPENSSL_NO_TLS1", "OPENSSL_NO_TLS1_1",
-    "OPENSSL_NO_DTLS1",
-  ].map { CXXSetting.define($0) }
-
-// The Homebrew bottle targets its host macOS major. Release builds will need
-// a compatible libtorrent build before we can target older systems.
-let hostMajor = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+// Build the engine first with Scripts/build-libtorrent.sh. Use explicit
+// archives so the linker cannot select a system installation by accident.
+let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
+let dependencies = "\(root)/.build/dependencies/\(architecture)"
+let variant = ProcessInfo.processInfo.environment["QBT_SANITIZER"] ?? "release"
+guard ["release", "address", "thread"].contains(variant) else {
+  fatalError("Use release, address or thread for QBT_SANITIZER")
+}
+let engine = "\(dependencies)/\(variant)"
+let archives = [
+  "\(engine)/libtorrent/libtorrent-rasterbar.a",
+  "\(dependencies)/openssl/lib/libssl.a",
+  "\(dependencies)/openssl/lib/libcrypto.a",
+]
 
 let package = Package(
   name: "TorrentCore",
-  platforms: [.macOS("\(max(14, hostMajor)).0")],
+  platforms: [.macOS(.v14)],
   products: [
     .library(name: "TorrentCore", targets: ["TorrentCore"]),
     .library(name: "TorrentEngine", targets: ["TorrentEngine"]),
@@ -42,10 +42,10 @@ let package = Package(
     .target(name: "TorrentCore", swiftSettings: safetySettings),
     .target(
       name: "CLibtorrent",
-      cxxSettings: engineSettings,
+      cxxSettings: [.unsafeFlags(["@\(engine)/bridge.rsp"])],
       linkerSettings: [
-        .unsafeFlags(["-L\(homebrew)/lib"]),
-        .linkedLibrary("torrent-rasterbar"),
+        .unsafeFlags(archives.flatMap { ["-Xlinker", $0] }),
+        .linkedFramework("SystemConfiguration"),
         .linkedFramework("CoreFoundation"),
       ]
     ),

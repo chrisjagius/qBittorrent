@@ -2,10 +2,22 @@
 set -eu
 
 cd "$(dirname "$0")"
-if ! pkg-config --exact-version=2.1.3 libtorrent-rasterbar; then
-    echo "The bridge requires libtorrent-rasterbar 2.1.3 and pkg-config. See Swift/README.md." >&2
-    exit 1
-fi
+case "${1:-release}" in
+    release|address|thread) export QBT_SANITIZER="${1:-release}" ;;
+    *) echo "Usage: $0 [release|address|thread]" >&2; exit 1 ;;
+esac
 xcrun swift-format lint --strict --recursive Package.swift Sources Tests Sandbox
+./Scripts/build-libtorrent.sh
+if [ "$QBT_SANITIZER" != release ]; then
+    # On Darwin TSan can report reused errno storage across unrelated
+    # tests. Exercise overlapping sessions explicitly within LifecycleTests.
+    set --
+    if [ "$QBT_SANITIZER" = thread ]; then set -- --no-parallel; fi
+    xcrun swift test "$@" --scratch-path ".build/$QBT_SANITIZER" --sanitize "$QBT_SANITIZER" \
+        -Xswiftc -warnings-as-errors -Xcxx -Werror --filter 'LifecycleTests|TransferTests'
+    exit 0
+fi
 xcrun swift build --configuration release -Xswiftc -warnings-as-errors -Xcxx -Werror
+bin=$(xcrun swift build --configuration release --show-bin-path)
+./Scripts/check-linkage.sh "$bin/SandboxProbe"
 xcrun swift test -Xswiftc -warnings-as-errors -Xcxx -Werror

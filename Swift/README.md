@@ -5,22 +5,30 @@ Phase 1 supports offline identity parsing and a loopback-only libtorrent probe. 
 
 ## Requirements
 
-Use Xcode with Swift 6.2 or newer and the bundled `swift-format`. Install the shared Homebrew build of libtorrent-rasterbar 2.1.3 in the standard prefix for your Mac.
+Use Xcode with Swift 6.2 or newer and the bundled `swift-format`. The package targets macOS 14 and builds for the host architecture (arm64 or x86_64). Local verification covers Apple Silicon on macOS 27.3.
+
+Install CMake 3.24 or newer, Ninja and Boost headers (1.83 or newer with CMake configuration files). The scripts also use Git, curl, Perl, Make and the macOS command line tools. From the repository root, run the following commands.
 
 ```sh
-brew install libtorrent-rasterbar pkgconf
-pkg-config --modversion libtorrent-rasterbar
+brew install cmake ninja boost
+git submodule update --init --depth 1 -- Swift/Dependencies/libtorrent
+git -C Swift/Dependencies/libtorrent submodule update --init --depth 1 -- deps/try_signal
+./Swift/check.sh
 ```
 
-The [manifest](Package.swift) uses the Homebrew include and library paths for the host architecture. It mirrors the C++20 target's required definitions from `pkg-config --cflags libtorrent-rasterbar`, including shared linking, ABI 2, Boost.Asio and OpenSSL support. Homebrew supplies the transitive dependencies. The package uses local search flags and is intended to build in this workspace.
+Only the nested `try_signal` checkout is required. Repeat both Git commands after switching to a different engine revision. Set `BOOST_ROOT` to a Boost installation prefix to use headers outside Homebrew. No Homebrew libtorrent or OpenSSL installation is required.
 
-Homebrew's unversioned formula may advance. The check script and C++ headers require 2.1.3, and session creation checks the loaded library version. Before changing the pin, compare the formula's definitions, rebuild with matching headers and libraries, and rerun the transfer and sanitizer checks. CI deliberately fails on a different version.
+## Building the dependencies
 
-The local package targets the build Mac's major OS version, with a floor of 14. The tested Homebrew library has a minimum OS version of 27.0. Supporting older macOS releases requires a compatible engine build and verification on those systems.
+The check and sandbox scripts build dependencies automatically. Before using SwiftPM directly or opening the package in Xcode, run `./Swift/Scripts/build-libtorrent.sh` from the repository root. Repeat after clearing `Swift/.build` or changing dependencies. The first build downloads the [OpenSSL 3.5.10 source archive](Scripts/build-openssl.sh) and verifies its SHA-256 digest before extraction. Cached sources, static archives and per-configuration compiler logs live under `Swift/.build/dependencies`. Set `CMAKE_BUILD_PARALLEL_LEVEL` to limit parallel compilation (default 8).
+
+The [CMake project](Scripts/CMakeLists.txt) builds libtorrent 2.1.3 with Apple Clang, C++20, ABI 2, static OpenSSL and header-only Boost. WebTorrent is disabled. The [Swift manifest](Package.swift) links the archives directly and compiles the bridge with the generated `bridge.rsp` file containing libtorrent's public definitions and header paths. The Qt build remains independent.
+
+The build uses the macOS SDK routing header and applies a [listener ID fix](Scripts/atomic-listener-id.patch) to a private copy of a libtorrent header. The submodule stays clean. When updating libtorrent, review both workarounds, the header digest and the bridge version checks. When updating OpenSSL, verify the new release digest and update [third-party notices](ThirdPartyNotices.md). Rerun all checks and the signed probe after either change.
 
 ## Run the checks
 
-From the repository root, run `./Swift/check.sh`. This lints Swift sources with Apple's defaults, builds Release and runs Debug tests. Swift and C++ warnings fail the check. [CI](../.github/workflows/ci_swift.yaml) also builds and runs the signed test host.
+From the repository root, run `./Swift/check.sh`. This lints Swift sources with Apple's defaults, builds Release, inspects deployment targets and linkage, and runs Debug tests. Warnings in the Swift package and C++ bridge fail the check. [CI](../.github/workflows/ci_swift.yaml) also runs both sanitizers and the signed test host.
 
 For a focused cycle, run these commands from `Swift/`.
 
@@ -33,11 +41,11 @@ xcrun swift-format format --in-place --recursive Package.swift Sources Tests San
 
 The [transfer test](Tests/TorrentEngineTests/TransferTests.swift) generates a private 1 MiB fixture in a new temporary directory. The receiving session requests half the pieces, pauses, flushes a checkpoint and shuts down. A fresh native session restores the completed pieces before connecting, then the test compares every output byte. Discovery is disabled. Only explicit TCP connections to 127.0.0.1 are allowed. Tests require neither public peers nor a real torrent profile.
 
-Run the sanitizers separately. These checks instrument code built by SwiftPM. They do not instrument the prebuilt Homebrew library.
+From `Swift/`, run the sanitizers separately. Each builds an instrumented libtorrent and Swift package in its own directory. OpenSSL stays uninstrumented. Thread Sanitizer runs separate tests serially to avoid interference from reused thread-local storage. The [lifecycle test](Tests/TorrentEngineTests/LifecycleTests.swift) starts four sessions concurrently in every configuration.
 
 ```sh
-xcrun swift test --scratch-path .build/address --sanitize address --filter 'LifecycleTests|TransferTests'
-xcrun swift test --scratch-path .build/thread --sanitize thread --filter 'LifecycleTests|TransferTests'
+./check.sh address
+./check.sh thread
 ```
 
 ## Sandbox probe
