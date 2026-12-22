@@ -1,6 +1,6 @@
 # Native macOS implementation plan
 
-**Current milestone** — Phase 1 is complete locally on `codex/swift-phase-1`. Phase 2 is next. The first hosted Swift CI run is pending.
+**Current milestone** — Phase 2 is complete locally on `codex/swift-phase-2`. Phase 3 is next. The first hosted Swift CI run is pending.
 
 **Goal** — Build a macOS-only Swift 6 application core and native desktop client. Keep libtorrent 2.1 as the engine. Maintain the existing Qt application as a working reference while the Swift client develops independently.
 
@@ -68,12 +68,29 @@ These are medians. CPU and peak resident memory cover the receiver process lifet
 
 Initial estimate of 2–3 weeks.
 
-- [ ] Define the Swift engine contract, a deterministic test double and immutable torrent, file, tracker and session models.
-- [ ] Implement add, duplicate detection, metadata retrieval, start, stop, recheck and removal. Keep content by default.
-- [ ] Implement queue ordering, tracker management, file selection, priorities and bandwidth limits.
-- [ ] Test event ordering, cancellation, reentrancy, backpressure and shutdown. Preserve completion and error events under heavy progress traffic.
+- [x] Define the Swift engine contract, a deterministic test double and immutable torrent, file, tracker and session models.
+- [x] Implement add, duplicate detection, metadata retrieval, start, stop, recheck and removal. Keep content by default.
+- [x] Implement queue ordering, tracker management, file selection, priorities and bandwidth limits.
+- [x] Test event ordering, cancellation, reentrancy, backpressure and shutdown. Preserve completion and error events under heavy progress traffic.
 
-**Exit** — Multiple torrents run without Qt or a GUI. A repeatable test suite compares lifecycle and queue behavior with the reference client.
+**Core verification** — The [session policy suite](Tests/TorrentCoreTests/SessionTests.swift) exercises duplicate hybrid aliases, failure atomicity, queue movements, settings and metadata enrichment. A scripted batch of 10,000 progress samples preserves the latest count followed by completion and failure. Pending reads allow commands while rejecting a second reader and terminate on cancellation or shutdown.
+
+**Native verification** — [Headless tests](Tests/TorrentEngineTests/ManagedTests.swift) ran two transfers in one session against separate loopback seeds, rechecked each, removed them and compared every retained byte. A third transfer fetched its metadata from a local peer before downloading. Two-file selection, tracker replacement and destination validation passed. A regression test caught traversal through a symlink in a parent directory. Admission now checks the resolved path and reserves the directory by device and inode.
+
+**Reference comparison** — A local run of the Qt build at `80e00eecd` used four generated private torrents in a fresh temporary macOS profile. Queueing was enabled, discovery disabled and the authenticated Web API bound to loopback. The OS restricted networking to loopback. Numbering items by their initial queue order, the following results are the expectations in `SessionTests.queue`.
+
+| Movement | Selection | Resulting order |
+| --- | --- | --- |
+| Up | 2, 1 | 1, 2, 0, 3 |
+| Down | 2, 1 | 0, 3, 1, 2 |
+| Top | 3, 1 | 1, 3, 0, 2 |
+| Bottom | 3, 1 | 0, 2, 1, 3 |
+
+Starting without peers produced `stalledDL`. Stopping and requesting a recheck left the item stopped. Removing one with `deleteFiles=false` left three records. The Swift suite checks these lifecycle rules and recorded queue orders without launching Qt. Swift exposes the requested stop setting separately from activity and does not yet distinguish stalled downloads.
+
+**Scope** — [Session usage](README.md#headless-session) describes the loopback restrictions and single event consumer. Discovery endpoints from untrusted inputs are ignored, tracker replacement accepts explicit loopback UDP endpoints, and duplicate adds never merge trackers. Each transfer needs an empty directory under exclusive caller control. Persistence, shared download paths, deletion, public networking and automatic queue scheduling remain outside this milestone.
+
+**Exit met locally** — `./Swift/check.sh` passed strict lint, Release compilation and 28 tests. Separate Address Sanitizer and Thread Sanitizer runs passed 22 tests each using the [focused commands](README.md#run-the-checks). The prebuilt libtorrent binary remains uninstrumented. The signed Phase 1 sandbox probe again restored 32 pieces and verified 1,048,576 bytes.
 
 ## Phase 3 — Persistence and migration
 

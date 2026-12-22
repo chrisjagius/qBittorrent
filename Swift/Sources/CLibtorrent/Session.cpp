@@ -1,4 +1,5 @@
 #include "CLibtorrent.h"
+#include "Loopback.hpp"
 
 #include <chrono>
 #include <deque>
@@ -6,6 +7,7 @@
 #include <string_view>
 #include <vector>
 #include <libtorrent/alert_types.hpp>
+#include <libtorrent/extensions/ut_metadata.hpp>
 #include <libtorrent/load_torrent.hpp>
 #include <libtorrent/read_resume_data.hpp>
 #include <libtorrent/session.hpp>
@@ -14,31 +16,28 @@
 #include <libtorrent/socket_type.hpp>
 #include <libtorrent/version.hpp>
 
-namespace
+lt::session_params loopbackSettings()
 {
-    lt::session_params loopbackSettings()
+    using Settings = lt::settings_pack;
+    Settings settings;
+    settings.set_str(Settings::listen_interfaces, "127.0.0.1:0");
+    settings.set_str(Settings::outgoing_interfaces, "127.0.0.1");
+    settings.set_str(Settings::dht_bootstrap_nodes, "");
+    for (const auto flag : {Settings::enable_dht, Settings::enable_lsd,
+        Settings::enable_upnp, Settings::enable_natpmp, Settings::enable_ip_notifier,
+        Settings::enable_outgoing_utp, Settings::enable_incoming_utp})
     {
-        using Settings = lt::settings_pack;
-        Settings settings;
-        settings.set_str(Settings::listen_interfaces, "127.0.0.1:0");
-        settings.set_str(Settings::outgoing_interfaces, "127.0.0.1");
-        settings.set_str(Settings::dht_bootstrap_nodes, "");
-        for (const auto flag : {Settings::enable_dht, Settings::enable_lsd,
-            Settings::enable_upnp, Settings::enable_natpmp, Settings::enable_ip_notifier,
-            Settings::enable_outgoing_utp, Settings::enable_incoming_utp})
-        {
-            settings.set_bool(flag, false);
-        }
-        settings.set_int(Settings::alert_mask, static_cast<std::uint32_t>(
-            lt::alert_category::status | lt::alert_category::error | lt::alert_category::connect | lt::alert_category::storage));
-
-        // No extensions, including peer exchange. Only explicit local peers.
-        lt::session_params params(std::move(settings), {});
-        params.ip_filter.add_rule(lt::make_address("0.0.0.0"), lt::make_address("255.255.255.255"), lt::ip_filter::blocked);
-        params.ip_filter.add_rule(lt::make_address("127.0.0.1"), lt::make_address("127.0.0.1"), 0);
-        params.ip_filter.add_rule(lt::make_address("::"), lt::make_address("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"), lt::ip_filter::blocked);
-        return params;
+        settings.set_bool(flag, false);
     }
+    settings.set_int(Settings::alert_mask, static_cast<std::uint32_t>(
+        lt::alert_category::status | lt::alert_category::error | lt::alert_category::connect | lt::alert_category::storage));
+
+    // No session-wide plugins or peer exchange. Metadata is opt-in per torrent.
+    lt::session_params params(std::move(settings), {});
+    params.ip_filter.add_rule(lt::make_address("0.0.0.0"), lt::make_address("255.255.255.255"), lt::ip_filter::blocked);
+    params.ip_filter.add_rule(lt::make_address("127.0.0.1"), lt::make_address("127.0.0.1"), 0);
+    params.ip_filter.add_rule(lt::make_address("::"), lt::make_address("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"), lt::ip_filter::blocked);
+    return params;
 }
 
 struct QBTSession
@@ -162,6 +161,9 @@ try
     params.save_path = path;
     params.flags &= ~(lt::torrent_flags::auto_managed | lt::torrent_flags::paused);
     params.flags |= lt::torrent_flags::disable_dht | lt::torrent_flags::disable_pex | lt::torrent_flags::disable_lsd;
+    // The non-private fixture can supply metadata to a controlled magnet peer.
+    if (!params.ti->priv())
+        params.extensions.push_back(lt::create_ut_metadata_plugin);
     if (resume)
     {
         if ((CFDataGetLength(resume) == 0) || (CFDataGetLength(resume) > 1024 * 1024))
