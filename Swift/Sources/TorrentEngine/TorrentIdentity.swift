@@ -26,6 +26,11 @@ public struct TorrentIdentity: Sendable, Hashable {
     guard let hashes = qbt_copy_identity(input as CFData, magnet) as Data? else {
       throw magnet ? EngineError.invalidMagnet : EngineError.invalidMetadata
     }
+    try self.init(hashes: hashes)
+  }
+
+  init(hashes: Data) throws {
+    guard [20, 32, 52].contains(hashes.count) else { throw EngineError.invalidMetadata }
     v1 = hashes.count == 32 ? nil : hashes.prefix(20)
     v2 = hashes.count == 20 ? nil : hashes.suffix(32)
   }

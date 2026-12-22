@@ -49,12 +49,14 @@ let package = Package(
         .linkedFramework("CoreFoundation"),
       ]
     ),
-    .target(name: "TorrentEngine", dependencies: ["CLibtorrent"], swiftSettings: safetySettings),
+    .target(
+      name: "TorrentEngine", dependencies: ["TorrentCore", "CLibtorrent"],
+      swiftSettings: safetySettings),
     .executableTarget(
       name: "SandboxProbe", dependencies: ["ProbeSupport"], swiftSettings: safetySettings),
     .target(name: "ProbeSupport", dependencies: ["TorrentEngine"], swiftSettings: safetySettings),
     .testTarget(
-      name: "TorrentEngineTests", dependencies: ["TorrentEngine", "ProbeSupport"],
+      name: "TorrentEngineTests", dependencies: ["TorrentCore", "TorrentEngine", "ProbeSupport"],
       swiftSettings: safetySettings),
     .testTarget(
       name: "TorrentCoreTests",

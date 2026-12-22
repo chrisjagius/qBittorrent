@@ -1,12 +1,12 @@
 import CryptoKit
 import Foundation
 
-/// A private single-file torrent with no discovery endpoints.
+/// A single-file torrent with no discovery endpoints.
 package struct Fixture: Sendable {
   package let payload: Data
   package let metadata: Data
 
-  package init(pieceCount: Int = 64) {
+  package init(pieceCount: Int = 64, isPrivate: Bool = true) {
     let size = 16 * 1024
     var content = Data()
     var hashes = Data()
@@ -19,6 +19,6 @@ package struct Fixture: Sendable {
     payload = content
     let header =
       "d4:infod6:lengthi\(content.count)e4:name11:payload.bin12:piece lengthi\(size)e6:pieces\(hashes.count):"
-    metadata = Data(header.utf8) + hashes + Data("7:privatei1eee".utf8)
+    metadata = Data(header.utf8) + hashes + Data((isPrivate ? "7:privatei1eee" : "ee").utf8)
   }
 }

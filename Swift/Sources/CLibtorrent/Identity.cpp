@@ -1,4 +1,5 @@
 #include "CLibtorrent.h"
+#include "Identity.hpp"
 
 #include <array>
 #include <cstring>
@@ -26,7 +27,15 @@ try
     if (error)
         return nullptr;
 
-    const auto &hashes = params.ti ? params.ti->info_hashes() : params.info_hashes;
+    return copyHashes(params.ti ? params.ti->info_hashes() : params.info_hashes);
+}
+catch (...)
+{
+    return nullptr;
+}
+
+CFDataRef copyHashes(const lt::info_hash_t &hashes)
+{
     std::array<UInt8, 52> result {};
     int offset = 0;
     if (hashes.has_v1())
@@ -40,8 +49,4 @@ try
         offset += 32;
     }
     return offset ? CFDataCreate(nullptr, result.data(), offset) : nullptr;
-}
-catch (...)
-{
-    return nullptr;
 }
