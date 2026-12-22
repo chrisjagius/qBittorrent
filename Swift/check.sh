@@ -14,7 +14,7 @@ if [ "$QBT_SANITIZER" != release ]; then
     set --
     if [ "$QBT_SANITIZER" = thread ]; then set -- --no-parallel; fi
     xcrun swift test "$@" --scratch-path ".build/$QBT_SANITIZER" --sanitize "$QBT_SANITIZER" \
-        -Xswiftc -warnings-as-errors -Xcxx -Werror --filter 'LifecycleTests|TransferTests'
+        -Xswiftc -warnings-as-errors -Xcxx -Werror
     exit 0
 fi
 xcrun swift build --configuration release -Xswiftc -warnings-as-errors -Xcxx -Werror

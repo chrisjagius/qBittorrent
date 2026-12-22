@@ -1,7 +1,6 @@
 import Foundation
 import Testing
-
-@testable import TorrentCore
+import TorrentCore
 
 @Suite("Session policy", .timeLimit(.minutes(1)))
 struct SessionTests {
@@ -150,11 +149,21 @@ struct SessionTests {
     "One pending read allows commands and responds to cancellation or shutdown",
     arguments: [true, false])
   func interrupt(cancel: Bool) async throws {
-    let session = TorrentSession(engine: ScriptedEngine(identities: [Self.hybrid]))
+    // Fresh sessions exercise worker handoffs that a single run can miss under TSan.
+    for _ in 0..<100 {
+      try await interruptOnce(cancel: cancel)
+    }
+  }
+
+  private func interruptOnce(cancel: Bool) async throws {
+    let engine = ScriptedEngine(identities: [Self.hybrid])
+    let (polled, signal) = AsyncStream<Void>.makeStream()
+    engine.firstPoll = signal
+    let session = TorrentSession(engine: engine)
     let read = Task { try await session.nextEvent() }
-    let deadline = ContinuousClock.now + .seconds(2)
-    while !(await session.reading), ContinuousClock.now < deadline { await Task.yield() }
-    try #require(await session.reading)
+    defer { read.cancel() }
+    // The first poll happens after the session reserves the reader slot.
+    for await _ in polled { break }
     await #expect(throws: SessionError.busy) { try await session.nextEvent() }
     let id = try await session.add(.metadata(Data()), to: .temporaryDirectory)
     if cancel {

@@ -24,7 +24,14 @@ final class ScriptedEngine: SessionEngine {
     expected?.removeFirst()
   }
   var events: [SessionEvent] = []
+  var firstPoll: AsyncStream<Void>.Continuation?
+
   func poll() throws -> [SessionEvent] {
+    if let firstPoll {
+      self.firstPoll = nil
+      firstPoll.yield()
+      firstPoll.finish()
+    }
     defer { events = [] }
     return events
   }

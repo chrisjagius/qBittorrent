@@ -1,6 +1,6 @@
 # Native macOS implementation plan
 
-**Current milestone** — Phase 1.5 is on `master`. Phase 2 integration is in progress on `codex/swift-phase-2`. Resolve the local Thread Sanitizer reports before starting Phase 3.
+**Current milestone** — Phase 1.5 is on `master`. Phase 2 passed local integration checks on `codex/swift-phase-2`. Hosted verification is pending. Phase 3 covers persistence and migration.
 
 **Goal** — Build a macOS-only Swift 6 application core and native desktop client. Keep libtorrent 2.1 as the engine. Maintain the existing Qt application as a working reference while the Swift client develops independently.
 
@@ -106,12 +106,18 @@ Starting without peers produced `stalledDL`. Stopping and requesting a recheck l
 
 **Scope** — [Session usage](README.md#headless-session) describes the loopback restrictions and single event consumer. Discovery endpoints from untrusted inputs are ignored, tracker replacement accepts explicit loopback UDP endpoints, and duplicate adds never merge trackers. Each transfer needs an empty directory under exclusive caller control. Persistence, shared download paths, deletion, public networking and automatic queue scheduling remain outside this milestone.
 
-**Phase 1.5 integration**
+### Phase 1.5 integration
 
 - [x] Reconcile the pinned engine build and the headless session targets. Keep the [sanitizer scripts](README.md#run-the-checks) that instrument libtorrent.
-- [ ] Run the Phase 2 suites under both sanitizers. The inherited filter ran only four lifecycle and transfer tests.
-- [ ] Reproduce and resolve the intermittent Thread Sanitizer reports during cancellation and shutdown. Keep native waits off Swift's cooperative pool.
-- [ ] Recheck the full package, static linkage and signed sandbox transfer.
+- [x] Run the full package under both sanitizers. Removing the four-test filter brought all 28 tests into both runs, including the session policy and headless engine suites.
+- [x] Reproduce and resolve the intermittent Thread Sanitizer reports during cancellation and shutdown. Keep native waits off Swift's cooperative pool.
+- [x] Recheck the full package, static linkage and signed sandbox transfer.
+
+**Concurrency investigation** — The initial full Thread Sanitizer run reported conflicting accesses to the reader flag and pending events. With 100 cancellations and 100 shutdowns the original queue executor produced six reports. The same test passed after changing only how the actor submits jobs. The [session executor](Sources/TorrentCore/SessionExecutor.swift) now submits each [Swift job](https://developer.apple.com/documentation/swift/unownedjob) exactly once to a private serial Dispatch queue. This makes ordering visible across worker threads without suppressions. The comparison isolates the scheduling path but does not establish whether the original reports represented simultaneous execution.
+
+**Regression coverage** — The scripted engine signals its first poll after the reader slot is reserved. Each run verifies that a second reader is rejected, a command succeeds while the read is pending, and cancellation or shutdown interrupts the read. The test repeats each case 100 times using fresh sessions.
+
+**Exit met locally** — After merging `master` at `72ad2c0c2`, `./Swift/check.sh` passed strict lint, Release compilation, deployment and linkage checks and all 28 tests on Apple Silicon with Swift 6.4.4. The `address` and `thread` variants each passed all 28 tests with libtorrent instrumented. OpenSSL remains uninstrumented. The signed [sandbox probe](README.md#sandbox-probe) restored 32 pieces and verified all 1,048,576 bytes.
 
 ## Phase 3 — Persistence and migration
 

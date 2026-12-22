@@ -2,10 +2,10 @@ import Foundation
 
 /// Serializes policy decisions and engine calls on a dedicated dispatch queue.
 public actor TorrentSession {
-  private let queue = DispatchSerialQueue(label: "TorrentCore.session")
-  // The queue is immutable and retained for the lifetime of this actor.
+  private let executor = SessionExecutor()
+  // The actor owns the same executor for its entire lifetime.
   public nonisolated var unownedExecutor: UnownedSerialExecutor {
-    unsafe queue.asUnownedSerialExecutor()
+    unsafe executor.asUnownedSerialExecutor()
   }
 
   private let engine: any SessionEngine
@@ -15,7 +15,7 @@ public actor TorrentSession {
   private var nextID: UInt64 = 1
   private var pending: ArraySlice<SessionEvent> = []
   private var closed = false
-  private(set) var reading = false
+  private var reading = false
 
   package init(engine: sending any SessionEngine) { self.engine = engine }
 

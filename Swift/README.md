@@ -43,7 +43,7 @@ xcrun swift-format format --in-place --recursive Package.swift Sources Tests San
 
 The [transfer test](Tests/TorrentEngineTests/TransferTests.swift) generates a private 1 MiB fixture in a new temporary directory. The receiving session requests half the pieces, pauses, flushes a checkpoint and shuts down. A fresh native session restores the completed pieces before connecting, then the test compares every output byte. Discovery is disabled. Only explicit TCP connections to 127.0.0.1 are allowed. Tests require neither public peers nor a real torrent profile.
 
-From `Swift/`, run the sanitizers separately. Each builds an instrumented libtorrent and Swift package in its own directory. OpenSSL stays uninstrumented. Thread Sanitizer runs separate tests serially to avoid interference from reused thread-local storage. The [lifecycle test](Tests/TorrentEngineTests/LifecycleTests.swift) starts four sessions concurrently in every configuration.
+From `Swift/`, run the sanitizers separately. Each runs the full test suite against an instrumented libtorrent and Swift package in its own directory. OpenSSL stays uninstrumented. Thread Sanitizer runs separate tests serially to avoid interference from reused thread-local storage. The [lifecycle test](Tests/TorrentEngineTests/LifecycleTests.swift) starts four sessions concurrently. The [session tests](Tests/TorrentCoreTests/SessionTests.swift) repeat cancellation and shutdown while a read is pending.
 
 ```sh
 ./check.sh address
@@ -87,7 +87,7 @@ For a volume test, use an empty folder on a disposable disk image. After a succe
 ## Architecture
 
 - [TorrentCore](Sources/TorrentCore) owns the [session actor](Sources/TorrentCore/TorrentSession.swift), [engine contract](Sources/TorrentCore/SessionEngine.swift), queue policy, snapshots and profile paths.
-- [TorrentEngine](Sources/TorrentEngine) implements the contract through a [Swift adapter](Sources/TorrentEngine/ManagedEngine.swift) owned by the session on its [serial executor](https://developer.apple.com/documentation/swift/serialexecutor). Each bounded wait releases the executor between polls so shutdown and cancellation can proceed.
+- [TorrentEngine](Sources/TorrentEngine) implements the contract through a [Swift adapter](Sources/TorrentEngine/ManagedEngine.swift) owned by the session. Each [session executor](Sources/TorrentCore/SessionExecutor.swift) runs actor jobs on its own serial Dispatch queue. The session yields between bounded polls so shutdown and cancellation can proceed.
 - [CLibtorrent](Sources/CLibtorrent) contains the C++ boundary. It copies [borrowed alerts](https://www.libtorrent.org/reference-Session.html) before another drain. Returned Core Foundation data is retained for Swift. C++ exceptions stay inside the bridge.
 - [ProbeSupport](Sources/ProbeSupport) shares the generated fixture between tests and the sandbox host. The separate checkpoint probe accepts the synthetic single-file layout only. Restore validates the identity and piece count and imports only the completed-piece bitmap. Existing user resume files need a separate compatibility importer.
 - [Engineering standards](AGENTS.md) and the [implementation plan](IMPLEMENTATION_PLAN.md) track development and verification.
