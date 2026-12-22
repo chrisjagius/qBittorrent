@@ -3,18 +3,33 @@ import TorrentEngine
 
 @Suite("Loopback lifecycle", .timeLimit(.minutes(1)))
 struct LifecycleTests {
-  @Test("Closing a session twice is safe", arguments: 0..<4)
-  func shutdown(_ iteration: Int) async throws {
-    let session = LoopbackSession()
-    try await session.start()
-    guard case .listening(let port) = try await session.nextEvent() else {
-      Issue.record("Missing loopback listener")
-      return
+  @Test("Independent listeners can start concurrently and close twice")
+  func shutdown() async throws {
+    let sessions = (0..<4).map { _ in LoopbackSession() }
+    // Keep every listener alive until all four have bound their own ports.
+    // This exercises libtorrent's process-wide listener ID allocator.
+    try await withThrowingTaskGroup(of: UInt16.self) { group in
+      for session in sessions {
+        group.addTask {
+          try await session.start()
+          guard case .listening(let port) = try await session.nextEvent() else {
+            throw EngineError.nativeFailure
+          }
+          return port
+        }
+      }
+      var ports = Set<UInt16>()
+      for try await port in group {
+        #expect(port > 0)
+        ports.insert(port)
+      }
+      #expect(ports.count == sessions.count)
     }
-    #expect(port > 0)
-    await session.shutdown()
-    await session.shutdown()
-    await #expect(throws: EngineError.closed) { try await session.nextEvent() }
+    for session in sessions {
+      await session.shutdown()
+      await session.shutdown()
+      await #expect(throws: EngineError.closed) { try await session.nextEvent() }
+    }
   }
 
   @Test("An outstanding read stops on cancellation or shutdown", arguments: [true, false])
@@ -22,13 +37,10 @@ struct LifecycleTests {
     let session = LoopbackSession()
     try await session.start()
     _ = try await session.nextEvent()
-    let read = Task { try await session.nextEvent() }
-    // Wait for the read to acquire the consumer slot before interrupting it.
-    let deadline = ContinuousClock.now + .seconds(3)
-    while !(await session.hasPendingRead), ContinuousClock.now < deadline {
-      await Task.yield()
-    }
-    try #require(await session.hasPendingRead)
+    let (started, signal) = AsyncStream<Void>.makeStream()
+    let read = Task { try await session.read(signaling: signal) }
+    defer { read.cancel() }
+    for await _ in started { break }
     await #expect(throws: EngineError.busy) { try await session.nextEvent() }
     if cancel {
       read.cancel()
@@ -38,5 +50,14 @@ struct LifecycleTests {
       await #expect(throws: EngineError.closed) { try await read.value }
     }
     await session.shutdown()
+  }
+}
+
+extension LoopbackSession {
+  // Signal from the same actor turn that enters nextEvent(). A competing
+  // read cannot run until this one has taken the consumer slot and yielded.
+  fileprivate func read(signaling signal: AsyncStream<Void>.Continuation) async throws -> Event {
+    signal.yield()
+    return try await nextEvent()
   }
 }

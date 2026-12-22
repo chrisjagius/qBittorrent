@@ -26,7 +26,7 @@ public actor LoopbackSession {
   }
 
   private var owner: Owner?
-  package private(set) var hasPendingRead = false
+  private var hasPendingRead = false
 
   public init() {}
 

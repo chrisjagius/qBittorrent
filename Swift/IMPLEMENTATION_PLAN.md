@@ -1,6 +1,6 @@
 # Native macOS implementation plan
 
-**Current milestone** — Phase 2 is complete locally on `codex/swift-phase-2`. Phase 3 is next. The first hosted Swift CI run is pending.
+**Current milestone** — Phase 1.5 is on `master`. Phase 2 integration is in progress on `codex/swift-phase-2`. Resolve the local Thread Sanitizer reports before starting Phase 3.
 
 **Goal** — Build a macOS-only Swift 6 application core and native desktop client. Keep libtorrent 2.1 as the engine. Maintain the existing Qt application as a working reference while the Swift client develops independently.
 
@@ -14,7 +14,7 @@ Follow the [engineering standards](AGENTS.md). Check an item when its behavior i
 - Keep the dependency direction simple. `TorrentMac` uses `TorrentCore`. The core defines the engine contract. `TorrentEngine` implements it through `CLibtorrent`. The application supplies the engine and persistence dependencies at startup.
 - Use main actor isolation and Observation for presentation. A session actor owns mutable torrent state and publishes immutable snapshots. Keep queue and policy calculations independent of the UI and engine.
 - Use Apple frameworks first. Evaluate SwiftData for persistent metadata, filesystem storage for engine records and system SQLite for compatibility or measured performance needs. Keep transient transfer rates in memory.
-- macOS 14 remains the provisional distribution goal. Homebrew builds target the host macOS major because the installed engine requires it. Build and validate dependencies on the oldest supported OS before release.
+- macOS 14 remains the provisional distribution goal. The static engine and Swift package target macOS 14. Validate on the oldest supported OS before release.
 - Keep any HTTP service optional and disabled by default. Local UI operations call the Swift core directly. Decide on process isolation, plugin support and HTTP implementation after testing sandbox constraints.
 - Use the existing [session](../src/base/bittorrent/session.h), [torrent](../src/base/bittorrent/torrent.h) and [Web API](../WebAPI_Changelog.md) behavior as compatibility references. Record intentional differences explicitly.
 
@@ -64,6 +64,22 @@ These are medians. CPU and peak resident memory cover the receiver process lifet
 
 **Exit met locally** — The [restart test](Tests/TorrentEngineTests/TransferTests.swift) passes, including rejection of a corrupt checkpoint. Revisit deployment compatibility, physical volumes and hosted CI before distribution.
 
+## Phase 1.5 — Build the pinned engine from source
+
+- [x] Pin libtorrent 2.1.3 as a Git submodule and verify required nested dependencies.
+- [x] Build a static library with Apple Clang and CMake for macOS 14. Resolve Boost and TLS dependencies.
+- [x] Link SwiftPM without Homebrew libtorrent or hardcoded installation paths.
+- [x] Update CI, sanitizer coverage, developer instructions and bundled notices.
+- [x] Check the deployment target, dynamic dependencies, local transfer, restart and signed sandbox probe.
+
+**Deployment** — The new [linkage check](Scripts/check-linkage.sh) rejected the Phase 1 probe, which linked Homebrew libtorrent and declared macOS 27.0. The installed OpenSSL archives also targeted macOS 27. Building both from source lets the package, engine and TLS libraries share the macOS 14 deployment target. The Release probe now links only Apple system libraries and frameworks.
+
+**Build decisions** — [Build instructions](README.md#building-the-dependencies) cover the pinned libtorrent 2.1.3 submodule, its nested `try_signal` dependency and checksum-verified OpenSSL 3.5.10. CMake and Ninja reuse the engine's own build settings and export them to the SwiftPM bridge. The build uses the SDK routing header in place of libtorrent's iPhone fallback. Boost is header-only here (tested with 1.92.0). Using installed headers avoids a second large checkout but leaves the Boost version dependent on the build environment. Static dependencies add initial build time and require monitoring releases and rebuilding for security fixes. Review [bundled notices](ThirdPartyNotices.md) and provide corresponding source and build instructions before distributing binaries.
+
+**Concurrency** — Instrumenting libtorrent exposed a data race in `listen_socket_t::next_id()`. Multiple session threads incremented a shared counter. A [build-time patch](Scripts/atomic-listener-id.patch) uses a relaxed atomic increment on a private copy of the header. Its digest guard requires review on updates. The [lifecycle test](Tests/TorrentEngineTests/LifecycleTests.swift) holds four listeners open concurrently and signals when a read begins instead of polling actor state. Thread Sanitizer runs unrelated tests serially after intermittent reports involving reuse of thread-local `errno` storage. Six consecutive repeat runs passed without suppressions.
+
+**Exit met locally** — On Apple Silicon with macOS 27.3, `./Swift/check.sh` passed strict lint, Release compilation, archive and linkage checks and all ten tests. The `address` and `thread` variants each passed four lifecycle and transfer tests with the engine and Swift package instrumented. OpenSSL remains uninstrumented. The signed sandbox probe restored 32 pieces and verified all 1,048,576 bytes. A clean checkout reproduced the build and signed transfer. Missing submodules, a corrupt source archive and missing license files were rejected. Running on macOS 14, Intel hardware and hosted CI remains unverified.
+
 ## Phase 2 — Session and domain logic
 
 Initial estimate of 2–3 weeks.
@@ -90,7 +106,12 @@ Starting without peers produced `stalledDL`. Stopping and requesting a recheck l
 
 **Scope** — [Session usage](README.md#headless-session) describes the loopback restrictions and single event consumer. Discovery endpoints from untrusted inputs are ignored, tracker replacement accepts explicit loopback UDP endpoints, and duplicate adds never merge trackers. Each transfer needs an empty directory under exclusive caller control. Persistence, shared download paths, deletion, public networking and automatic queue scheduling remain outside this milestone.
 
-**Exit met locally** — `./Swift/check.sh` passed strict lint, Release compilation and 28 tests. Separate Address Sanitizer and Thread Sanitizer runs passed 22 tests each using the [focused commands](README.md#run-the-checks). The prebuilt libtorrent binary remains uninstrumented. The signed Phase 1 sandbox probe again restored 32 pieces and verified 1,048,576 bytes.
+**Phase 1.5 integration**
+
+- [x] Reconcile the pinned engine build and the headless session targets. Keep the [sanitizer scripts](README.md#run-the-checks) that instrument libtorrent.
+- [ ] Run the Phase 2 suites under both sanitizers. The inherited filter ran only four lifecycle and transfer tests.
+- [ ] Reproduce and resolve the intermittent Thread Sanitizer reports during cancellation and shutdown. Keep native waits off Swift's cooperative pool.
+- [ ] Recheck the full package, static linkage and signed sandbox transfer.
 
 ## Phase 3 — Persistence and migration
 
