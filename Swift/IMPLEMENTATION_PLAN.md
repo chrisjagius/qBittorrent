@@ -1,6 +1,6 @@
 # Native macOS implementation plan
 
-**Current milestone** — Phase 0 is complete locally. Phase 1 is next. The first hosted Swift CI run is pending.
+**Current milestone** — Phase 1 is complete locally on `codex/swift-phase-1`. Phase 2 is next. The first hosted Swift CI run is pending.
 
 **Goal** — Build a macOS-only Swift 6 application core and native desktop client. Keep libtorrent 2.1 as the engine. Maintain the existing Qt application as a working reference while the Swift client develops independently.
 
@@ -10,11 +10,11 @@ Follow the [engineering standards](AGENTS.md). Check an item when its behavior i
 
 ## Architecture decisions
 
-- Start with a single Swift package. Today only `TorrentCore` and its tests exist. Add each new target when its first behavior needs it.
+- Start with a single Swift package. See the [current targets](README.md#architecture). Add each new target when its first behavior needs it.
 - Keep the dependency direction simple. `TorrentMac` uses `TorrentCore`. The core defines the engine contract. `TorrentEngine` implements it through `CLibtorrent`. The application supplies the engine and persistence dependencies at startup.
 - Use main actor isolation and Observation for presentation. A session actor owns mutable torrent state and publishes immutable snapshots. Keep queue and policy calculations independent of the UI and engine.
 - Use Apple frameworks first. Evaluate SwiftData for persistent metadata, filesystem storage for engine records and system SQLite for compatibility or measured performance needs. Keep transient transfer rates in memory.
-- Start with macOS 14 for SwiftData and Observation availability. This is a provisional deployment floor. Validate on the oldest supported OS before release.
+- macOS 14 remains the provisional distribution goal. Homebrew builds target the host macOS major because the installed engine requires it. Build and validate dependencies on the oldest supported OS before release.
 - Keep any HTTP service optional and disabled by default. Local UI operations call the Swift core directly. Decide on process isolation, plugin support and HTTP implementation after testing sandbox constraints.
 - Use the existing [session](../src/base/bittorrent/session.h), [torrent](../src/base/bittorrent/torrent.h) and [Web API](../WebAPI_Changelog.md) behavior as compatibility references. Record intentional differences explicitly.
 
@@ -34,14 +34,35 @@ Initial estimate of 3–5 days.
 
 Initial estimate of 1–2 weeks. Start with the existing [session integration](../src/base/bittorrent/sessionimpl.cpp) and [native extensions](../src/base/bittorrent/nativesessionextension.cpp).
 
-- [ ] Write failing tests for valid and invalid magnets, torrent files and v1, v2 and hybrid identities. Use generated, offline fixtures.
-- [ ] Pin and document the libtorrent 2.1 build and ABI settings. Create a narrow C-compatible bridge with owned values, explicit errors and deterministic cleanup.
-- [ ] Test session creation, alert delivery, cancellation and shutdown. Copy borrowed alerts before the next drain. Prevent late callbacks from reaching destroyed state.
-- [ ] Build a small sandboxed test host. Prove inbound and outbound local peer connections, chosen directory access, bookmark restoration, revoked access and external volume handling.
-- [ ] Complete a loopback transfer between controlled peers. Pause, save, shut down, restore partial data and finish. Verify output against the fixture.
-- [ ] Repeat lifecycle tests under Address Sanitizer and Thread Sanitizer separately. Record CPU, memory and throughput baselines against the Qt build using the same fixture.
+- [x] Write failing tests for valid and invalid magnets, torrent files and v1, v2 and hybrid identities. Use generated, offline fixtures.
+- [x] Pin and document the libtorrent 2.1 build and ABI settings. Create a narrow C-compatible bridge with owned values, explicit errors and deterministic cleanup.
+- [x] Test session creation, alert delivery, cancellation and shutdown. Copy borrowed alerts before the next drain. Prevent late callbacks from reaching destroyed state.
+- [x] Build a small sandboxed test host. Prove inbound and outbound local peer connections, chosen directory access, bookmark restoration, revoked access and external volume handling.
+- [x] Complete a loopback transfer between controlled peers. Pause, save, shut down, restore partial data and finish. Verify output against the fixture.
+- [x] Repeat lifecycle tests under Address Sanitizer and Thread Sanitizer separately. Record CPU, memory and throughput baselines against the Qt build using the same fixture.
 
-**Exit** — A reproducible Swift integration test completes a local transfer across restart. Record the sandbox capabilities and any unresolved constraints before expanding the engine.
+**Verification** — [Local checks](check.sh) passed the Release build, strict lint and all ten Swift tests on macOS 27.3 with Swift 6.4.4. [Reproduction steps](README.md#run-the-checks) include independent sanitizer runs and the signed sandbox host.
+
+**Identity** — Offline v1, v2 and hybrid fixtures failed against the empty adapter and passed with libtorrent 2.1.3 (ABI 2). The local Homebrew dylib requires macOS 27. Deployment compatibility needs a separate build of the engine before shipping on earlier macOS releases.
+
+**Lifecycle** — Four concurrent session lifecycles and a cancelled read passed. Shutdown also interrupted an active read, and a second simultaneous reader was rejected. The bridge uses bounded alert waits on a serial executor and never registers a Swift callback.
+
+**Transfer** — The loopback integration test checkpointed 32 of 64 pieces, destroyed the receiving engine, restored the same count before reconnecting, then compared all 1,048,576 bytes against the generated original.
+
+**App Sandbox** — An ad hoc signed host transferred in its container and on a disposable HFS+ disk image. A separate test process supplied an implicit grant for an empty directory. The host persisted an app-scoped bookmark and restored it on a new launch. Removing write access produced Cocoa error 513, restoring access allowed the transfer, and ejecting the image produced error 4 without remounting. A second run selected the empty folder through the native open panel, verified the payload, restored the bookmark after relaunch and rejected access after ejection. Both test bookmarks were removed. A disk image exercises mounting and removal but does not cover physical drive behavior.
+
+**Sanitizers** — Separate Address Sanitizer and Thread Sanitizer runs passed the lifecycle and transfer tests. The prebuilt dependency itself is uninstrumented.
+
+**Performance baseline** — Three successful paired Release runs on Apple Silicon, macOS 27.3, using the same [generated 1 MiB torrent](Sources/ProbeSupport/Fixture.swift) and a separate Swift seed. Each fresh receiver downloaded the full payload in one pass. The Qt reference was `80e00eecd` with its offscreen GUI, a temporary macOS `qBittorrent.ini` profile, discovery disabled and a loopback listener. An additional OS network restriction limited both receivers to loopback. The first Qt setup attempt used the wrong profile extension, allowed external network activity and timed out. It is excluded.
+
+| Receiver | CPU seconds | Peak RSS (MiB) | Transfer seconds | Effective MiB/s |
+| --- | ---: | ---: | ---: | ---: |
+| Swift engine harness | 0.0312 | 14.06 | 0.4761 | 2.10 |
+| Qt application | 0.2443 | 98.81 | 1.1699 | 0.85 |
+
+These are medians. CPU and peak resident memory cover the receiver process lifetime via `wait4`. Transfer time runs from requesting the seed connection through matching the output to the original, sampled every 5 ms. The Swift harness has fewer responsibilities than the full application. This short test includes connection overhead and does not predict sustained throughput.
+
+**Exit met locally** — The [restart test](Tests/TorrentEngineTests/TransferTests.swift) passes, including rejection of a corrupt checkpoint. Revisit deployment compatibility, physical volumes and hosted CI before distribution.
 
 ## Phase 2 — Session and domain logic
 

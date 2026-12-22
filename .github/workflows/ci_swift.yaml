@@ -33,5 +33,14 @@ jobs:
           xcrun swift --version
           xcrun swift-format --version
 
+      - name: Install the native engine
+        run: brew install libtorrent-rasterbar pkgconf
+
       - name: Lint, build and test
         run: ./Swift/check.sh
+
+      - name: Exercise the signed sandbox host
+        working-directory: Swift
+        run: |
+          ./Sandbox/build.sh
+          .build/SandboxProbe.app/Contents/MacOS/SandboxProbe

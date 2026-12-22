@@ -44,8 +44,8 @@ Use [Swift Testing](https://developer.apple.com/documentation/testing) for unit 
 From `Swift/`, run the formatter after meaningful edits and lint periodically using the Xcode toolchain defaults.
 
 ```sh
-xcrun swift-format format --in-place --recursive Package.swift Sources Tests
-xcrun swift-format lint --strict --recursive Package.swift Sources Tests
+xcrun swift-format format --in-place --recursive Package.swift Sources Tests Sandbox
+xcrun swift-format lint --strict --recursive Package.swift Sources Tests Sandbox
 ./check.sh
 ```
 
