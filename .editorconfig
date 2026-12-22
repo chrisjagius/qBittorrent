@@ -16,13 +16,16 @@ indent_size = 4
 [**.css]
 indent_size = 4
 
+[.gitmodules]
+indent_style = tab
+
 [**.json]
 indent_size = 2
 
 [**.{nsi,nsh}]
 indent_size = 4
 
-[**.plist]
+[**.{plist,entitlements}]
 indent_style = tab
 
 [**.qrc]
