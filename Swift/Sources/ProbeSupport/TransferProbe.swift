@@ -1,4 +1,5 @@
 import Foundation
+import TorrentCore
 import TorrentEngine
 
 package struct TransferProbe: Sendable {
@@ -27,7 +28,7 @@ private actor Workspace {
     let root = directory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
     let source = root.appending(path: "seed/")
     let target = root.appending(path: "download/")
-    let record = root.appending(path: "checkpoint.fastresume")
+    let record = root.appending(path: "profile.plist")
     let files = FileManager.default
     try files.createDirectory(
       at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -53,12 +54,24 @@ private actor Workspace {
       let saved = try await client.pieceCount()
       guard saved == 32 else { throw Failure.missingPieces }
       let checkpoint = try await client.checkpoint()
-      try checkpoint.write(to: record, options: .atomic)
+      guard let hash = try TorrentIdentity(metadata: fixture.metadata).v1 else {
+        throw Failure.contentMismatch
+      }
+      let id = hash.map {
+        ($0 < 16 ? "0" : "") + String($0, radix: 16)
+      }.joined()
+      try checkpoint.write(to: root.appending(component: id + ".fastresume"), options: .atomic)
+      try fixture.metadata.write(to: root.appending(component: id + ".torrent"), options: .atomic)
+      _ = try await ProfileStore(record).importCopy(.legacy(root))
       await client.shutdown()
 
       _ = try await client.openListener()
-      let resume = try Data(contentsOf: record)
-      try await client.add(metadata: fixture.metadata, directory: target, resume: resume)
+      let profile = try await ProfileStore(record).load()
+      guard let restoredRecord = profile.queue.first, restoredRecord.id == id,
+        let metadata = restoredRecord.metadata, metadata == fixture.metadata,
+        restoredRecord.resume == checkpoint
+      else { throw Failure.contentMismatch }
+      try await client.add(metadata: metadata, directory: target, resume: restoredRecord.resume)
       try await client.wait(for: .checked)
       let restored = try await client.pieceCount()
       guard restored == saved else { throw Failure.missingPieces }

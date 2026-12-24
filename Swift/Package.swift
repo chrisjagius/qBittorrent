@@ -54,7 +54,9 @@ let package = Package(
       swiftSettings: safetySettings),
     .executableTarget(
       name: "SandboxProbe", dependencies: ["ProbeSupport"], swiftSettings: safetySettings),
-    .target(name: "ProbeSupport", dependencies: ["TorrentEngine"], swiftSettings: safetySettings),
+    .target(
+      name: "ProbeSupport", dependencies: ["TorrentEngine", "TorrentCore"],
+      swiftSettings: safetySettings),
     .testTarget(
       name: "TorrentEngineTests", dependencies: ["TorrentCore", "TorrentEngine", "ProbeSupport"],
       swiftSettings: safetySettings),

@@ -2,12 +2,14 @@
 #include "Identity.hpp"
 #include "Loopback.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <deque>
 #include <filesystem>
 #include <limits.h>
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -15,9 +17,11 @@
 #include <libtorrent/extensions/ut_metadata.hpp>
 #include <libtorrent/load_torrent.hpp>
 #include <libtorrent/magnet_uri.hpp>
+#include <libtorrent/read_resume_data.hpp>
 #include <libtorrent/session.hpp>
 #include <libtorrent/torrent_status.hpp>
 #include <libtorrent/version.hpp>
+#include <libtorrent/write_resume_data.hpp>
 
 namespace
 {
@@ -29,6 +33,89 @@ namespace
         lt::torrent_handle handle;
         std::shared_ptr<const lt::torrent_info> info;
     };
+
+    lt::session_params settings(const bool offline)
+    {
+        auto params = loopbackSettings();
+        if (offline)
+        {
+            params.settings.set_str(lt::settings_pack::listen_interfaces, "");
+            params.settings.set_bool(lt::settings_pack::enable_incoming_tcp, false);
+            params.settings.set_bool(lt::settings_pack::enable_outgoing_tcp, false);
+        }
+        return params;
+    }
+
+    // A legacy hybrid record may have only v1. Every supplied hash must
+    // match, even if a different hash already established identity.
+    bool matches(const lt::info_hash_t &metadata, const lt::info_hash_t &resume)
+    {
+        return (!resume.has_v1() || (resume.v1 == metadata.v1))
+            && (!resume.has_v2() || (resume.v2 == metadata.v2));
+    }
+
+    lt::add_torrent_params readCheckpoint(CFDataRef resume)
+    {
+        const auto size = CFDataGetLength(resume);
+        if ((size <= 0) || (size > 64 * 1024 * 1024))
+            throw std::invalid_argument("Invalid resume size");
+
+        const auto *bytes = reinterpret_cast<const char *>(CFDataGetBytePtr(resume));
+        auto saved = lt::read_resume_data(lt::span<char const>{bytes, size});
+        if ((!saved.info_hashes.has_v1() && !saved.info_hashes.has_v2())
+            || (saved.ti && !matches(saved.ti->info_hashes(), saved.info_hashes))
+            || (saved.file_priorities.size() > 100000))
+        {
+            throw std::invalid_argument("Invalid resume identity or layout");
+        }
+        return saved;
+    }
+
+    // Only accept a caller-owned, exclusive tree of ordinary payload files,
+    // their parents and libtorrent's own part file. Missing files are rechecked.
+    bool validDestination(const lt::torrent_info &info, const std::filesystem::path &root)
+    {
+        namespace fs = std::filesystem;
+        const auto &layout = info.layout();
+        std::map<fs::path, std::uintmax_t> files;
+        std::set<fs::path> directories;
+        for (const auto index : layout.file_range())
+        {
+            if (layout.pad_file_at(index))
+                continue;
+            const fs::path path(layout.file_path(index));
+            if (!files.emplace(path, layout.file_size(index)).second)
+                return false;
+            for (auto parent = path.parent_path(); !parent.empty(); parent = parent.parent_path())
+                directories.insert(parent);
+        }
+
+        const auto hash = info.info_hashes().get_best();
+        std::string part = ".";
+        constexpr std::string_view hex = "0123456789abcdef";
+        for (const auto byte : hash)
+        {
+            part += hex[byte >> 4];
+            part += hex[byte & 15];
+        }
+        part += ".parts";
+
+        for (const auto &entry : fs::recursive_directory_iterator(root))
+        {
+            const auto path = entry.path().lexically_relative(root);
+            const auto status = entry.symlink_status();
+            if (fs::is_directory(status) && directories.contains(path))
+                continue;
+            if (!fs::is_regular_file(status) || (entry.hard_link_count() != 1))
+                return false;
+            if (path == part)
+                continue;
+            const auto it = files.find(path);
+            if ((it == files.end()) || (entry.file_size() > it->second))
+                return false;
+        }
+        return true;
+    }
 
     bool validLayout(const lt::torrent_info &info)
     {
@@ -56,7 +143,12 @@ namespace
 
 struct QBTManager
 {
-    lt::session engine {loopbackSettings()};
+    explicit QBTManager(const bool offline)
+        : engine(settings(offline))
+    {
+    }
+
+    lt::session engine;
     std::map<uint64_t, Transfer> transfers;
     std::map<lt::torrent_handle, uint64_t> ids;
     std::deque<QBTNotification> pending;
@@ -143,12 +235,12 @@ struct QBTManager
     }
 };
 
-QBTManagerRef qbt_manager_create()
+QBTManagerRef qbt_manager_create(const bool offline)
 try
 {
     if (std::string_view(lt::version()) != LIBTORRENT_VERSION)
         return nullptr;
-    return new QBTManager;
+    return new QBTManager(offline);
 }
 catch (...)
 {
@@ -161,7 +253,7 @@ void qbt_manager_destroy(QBTManagerRef manager)
 }
 
 QBTAddResult qbt_manager_add(QBTManagerRef manager, const uint64_t id, CFDataRef input, const bool magnet,
-    CFStringRef directory, const bool stopped)
+    CFStringRef directory, const bool stopped, CFDataRef resume)
 try
 {
     const auto size = CFDataGetLength(input);
@@ -189,12 +281,58 @@ try
     }
     else
     {
-        params.ti = lt::load_torrent_buffer({bytes, size}, error, {}).ti;
+        auto parsed = lt::load_torrent_buffer({bytes, size}, error, {});
+        params.ti = std::move(parsed.ti);
+        params.merkle_trees = std::move(parsed.merkle_trees);
+        params.merkle_tree_mask = std::move(parsed.merkle_tree_mask);
+        params.verified_leaf_hashes = std::move(parsed.verified_leaf_hashes);
         if (error || !params.ti || !validLayout(*params.ti))
             return QBTAddResultMetadata;
         params.file_priorities.assign(params.ti->num_files(), NormalPriority);
         if (!params.ti->priv())
             params.extensions.push_back(lt::create_ut_metadata_plugin);
+    }
+    if (resume)
+    {
+        try
+        {
+            auto saved = readCheckpoint(resume);
+            const auto hashes = params.ti ? params.ti->info_hashes() : params.info_hashes;
+            if (!matches(hashes, saved.info_hashes)
+                || (params.ti && !validDestination(*params.ti, path))
+                || (!params.ti && !std::filesystem::is_empty(path)))
+            {
+                return QBTAddResultCheckpoint;
+            }
+            if (params.ti && params.ti->v2() && params.merkle_trees.empty() && !saved.merkle_trees.empty())
+            {
+                // Qt can separate the info dictionary from the v2 piece
+                // layers. Reparse to verify each layer against the file root.
+                saved.ti = params.ti;
+                const auto metadata = lt::write_torrent_file_buf(saved, lt::write_flags::allow_missing_piece_layer);
+                auto validated = lt::load_torrent_buffer(metadata, error, {});
+                if (error || !validated.ti)
+                    return QBTAddResultCheckpoint;
+                params.merkle_trees = std::move(validated.merkle_trees);
+                params.merkle_tree_mask = std::move(validated.merkle_tree_mask);
+            }
+            // Never trust a piece bitmap, moved file path, peer list, or flags
+            // from a profile. Libtorrent hashes the bytes in the selected tree.
+            params.total_uploaded = std::max<int64_t>(0, saved.total_uploaded);
+            params.total_downloaded = std::max<int64_t>(0, saved.total_downloaded);
+            params.active_time = std::max(0, saved.active_time);
+            params.finished_time = std::max(0, saved.finished_time);
+            params.seeding_time = std::max(0, saved.seeding_time);
+            params.added_time = saved.added_time;
+            params.completed_time = saved.completed_time;
+            params.last_upload = saved.last_upload;
+            params.last_download = saved.last_download;
+            params.last_seen_complete = saved.last_seen_complete;
+        }
+        catch (...)
+        {
+            return QBTAddResultCheckpoint;
+        }
     }
     params.save_path = path;
     params.flags &= ~lt::torrent_flags::auto_managed;
@@ -223,16 +361,45 @@ catch (...)
     return QBTAddResultFailure;
 }
 
+bool qbt_accept_metadata(QBTManagerRef manager, const uint64_t id, CFDataRef priorities)
+try
+{
+    const auto &layout = manager->layout(id);
+    const auto count = CFDataGetLength(priorities);
+    const auto *bytes = CFDataGetBytePtr(priorities);
+    CFIndex visible = 0;
+    std::vector<lt::download_priority_t> selection;
+    selection.reserve(layout.num_files());
+    for (const auto index : layout.file_range())
+    {
+        if (layout.pad_file_at(index))
+        {
+            selection.push_back(NormalPriority);
+            continue;
+        }
+        if ((visible >= count) || (bytes[visible] > 7))
+            return false;
+        selection.emplace_back(bytes[visible++]);
+    }
+    if (visible != count)
+        return false;
+
+    const auto &handle = manager->transfers.at(id).handle;
+    handle.prioritize_files(selection);
+    handle.unset_flags(lt::torrent_flags::upload_mode);
+    return true;
+}
+catch (...)
+{
+    return false;
+}
+
 bool qbt_command(QBTManagerRef manager, const uint64_t id, const QBTCommand command)
 try
 {
     const auto handle = manager->transfers.at(id).handle;
     switch (command)
     {
-    case QBTCommandAcceptMetadata:
-        handle.prioritize_files(std::vector(manager->layout(id).num_files(), NormalPriority));
-        handle.unset_flags(lt::torrent_flags::upload_mode);
-        break;
     case QBTCommandStart:
         handle.clear_error();
         if (manager->transfers.at(id).info)
@@ -402,6 +569,61 @@ try
 {
     const auto &info = manager->transfers.at(id).info;
     return info ? copyHashes(info->info_hashes()) : nullptr;
+}
+catch (...)
+{
+    return nullptr;
+}
+
+CFDataRef qbt_manager_copy_resume(QBTManagerRef manager, const uint64_t id)
+try
+{
+    const auto &handle = manager->transfers.at(id).handle;
+    auto saved = handle.get_resume_data(lt::torrent_handle::flush_disk_cache | lt::torrent_handle::save_info_dict);
+    saved.save_path.clear();
+    saved.peers.clear();
+    saved.banned_peers.clear();
+    saved.trackers.clear();
+    saved.tracker_tiers.clear();
+    const auto bytes = lt::write_resume_data_buf(saved);
+    return CFDataCreate(nullptr, reinterpret_cast<const UInt8 *>(bytes.data()), bytes.size());
+}
+catch (...)
+{
+    return nullptr;
+}
+
+CFDataRef qbt_copy_resume_source(CFDataRef resume)
+try
+{
+    const auto saved = readCheckpoint(resume);
+    if (saved.ti)
+    {
+        const auto bytes = lt::write_torrent_file_buf(saved, lt::write_flags::allow_missing_piece_layer);
+        return CFDataCreate(nullptr, reinterpret_cast<const UInt8 *>(bytes.data()), bytes.size());
+    }
+    lt::add_torrent_params topic;
+    topic.info_hashes = saved.info_hashes;
+    const auto magnet = lt::make_magnet_uri(topic);
+    return CFDataCreate(nullptr, reinterpret_cast<const UInt8 *>(magnet.data()), magnet.size());
+}
+catch (...)
+{
+    return nullptr;
+}
+
+CFDataRef qbt_copy_resume_priorities(CFDataRef resume, QBTResumePolicy *policy)
+try
+{
+    const auto saved = readCheckpoint(resume);
+    policy->stopped = (saved.flags & lt::torrent_flags::paused) && !(saved.flags & lt::torrent_flags::auto_managed);
+    policy->downloadLimit = std::max(0, saved.download_limit);
+    policy->uploadLimit = std::max(0, saved.upload_limit);
+    std::vector<UInt8> priorities;
+    priorities.reserve(saved.file_priorities.size());
+    for (const auto priority : saved.file_priorities)
+        priorities.push_back(static_cast<UInt8>(priority));
+    return CFDataCreate(nullptr, priorities.data(), priorities.size());
 }
 catch (...)
 {

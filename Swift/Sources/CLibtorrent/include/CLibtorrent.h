@@ -48,13 +48,28 @@ CFDataRef _Nullable qbt_copy_resume(QBTSessionRef _Nonnull session) CF_RETURNS_R
 // Single serial owner. All input objects are borrowed only during a call.
 // Nonzero transfer IDs belong to the caller and must never be reused.
 typedef struct QBTManager *QBTManagerRef;
-QBTManagerRef _Nullable qbt_manager_create(void);
+QBTManagerRef _Nullable qbt_manager_create(bool offline);
 void qbt_manager_destroy(QBTManagerRef _Nonnull manager);
 QBTAddResult qbt_manager_add(QBTManagerRef _Nonnull manager, uint64_t id, CFDataRef _Nonnull input,
-    bool magnet, CFStringRef _Nonnull directory, bool stopped);
+    bool magnet, CFStringRef _Nonnull directory, bool stopped, CFDataRef _Nullable resume);
+
+// Returned data is retained. The source is bencoded metadata if present,
+// otherwise a UTF-8 magnet containing only the verified topic hashes.
+CFDataRef _Nullable qbt_manager_copy_resume(QBTManagerRef _Nonnull manager, uint64_t id) CF_RETURNS_RETAINED;
+CFDataRef _Nullable qbt_copy_resume_source(CFDataRef _Nonnull resume) CF_RETURNS_RETAINED;
+typedef struct {
+    bool stopped;
+    int32_t downloadLimit;
+    int32_t uploadLimit;
+} QBTResumePolicy;
+// Writes policy on success and returns one priority byte per native index.
+CFDataRef _Nullable qbt_copy_resume_priorities(CFDataRef _Nonnull resume,
+    QBTResumePolicy * _Nonnull policy) CF_RETURNS_RETAINED;
+
+// One borrowed priority byte per visible file, in native order.
+bool qbt_accept_metadata(QBTManagerRef _Nonnull manager, uint64_t id, CFDataRef _Nonnull priorities);
 
 typedef CF_ENUM(int32_t, QBTCommand) {
-    QBTCommandAcceptMetadata,
     QBTCommandStart,
     QBTCommandStop,
     QBTCommandRecheck,

@@ -16,6 +16,11 @@ public actor TorrentSession {
   private var pending: ArraySlice<SessionEvent> = []
   private var closed = false
   private var reading = false
+  // Native removal can finish asynchronously. Retain any outstanding grants until shutdown.
+  private var grants: [TorrentID: DirectoryGrant] = [:]
+  private var library = LibraryProfile()
+  private var restored: [TorrentID: LibraryProfile.Record] = [:]
+  private var originals: [TorrentID: Data] = [:]
 
   package init(engine: sending any SessionEngine) { self.engine = engine }
 
@@ -41,11 +46,25 @@ public actor TorrentSession {
     let id = TorrentID(nextID)
     nextID += 1
     let files = try engine.add(source, id: id, directory: directory, stopped: stopped)
+    if case .metadata(let metadata) = source { originals[id] = metadata }
     records[id] = TorrentSnapshot(
       id: id, hashes: hashes, isStopped: stopped,
       state: files.isEmpty ? .fetchingMetadata : .checking, files: files)
     order.append(id)
     for hash in hashes.all { owners[hash] = id }
+    return id
+  }
+
+  /// Add a transfer in an empty private directory selected by an app-scoped bookmark.
+  /// The grant is saved with checkpoints and released after native shutdown.
+  @discardableResult
+  public func add(_ source: TorrentSource, bookmark: Data, stopped: Bool = false) throws
+    -> TorrentID
+  {
+    try checkOpen()
+    let grant = try DirectoryGrant(bookmark: bookmark)
+    let id = try add(source, to: grant.directory, stopped: stopped)
+    grants[id] = grant
     return id
   }
 
@@ -87,6 +106,8 @@ public actor TorrentSession {
     case .remove:
       try engine.perform(command, on: id)
       records[id] = nil
+      originals[id] = nil
+      restored[id] = nil
       order.removeAll { $0 == id }
       for hash in torrent.hashes.all { owners[hash] = nil }
       return
@@ -141,6 +162,7 @@ extension TorrentSession {
     closed = true
     pending = []
     engine.shutdown()
+    grants.removeAll()
   }
 
   /// Drive this from one consumer. Only one batch is buffered, and state
@@ -175,11 +197,14 @@ extension TorrentSession {
         records[id]?.state = .failed
         return .failed(id)
       }
-      try engine.acceptMetadata(for: id)
+      let selected = applyingSelection(to: files, policy: restored[id]?.policy)
+      try engine.acceptMetadata(for: id, files: selected)
       for hash in hashes.all { owners[hash] = id }
       torrent.hashes = hashes
-      torrent.files = files
+      torrent.files = selected
       torrent.state = .checking
+      records[id] = torrent
+      return .metadata(id, hashes, selected)
     case .checked:
       if torrent.state == .checking { torrent.state = .downloading }
     case .progress(_, let bytes):
@@ -194,5 +219,113 @@ extension TorrentSession {
     }
     records[id] = torrent
     return event
+  }
+}
+
+extension TorrentSession {
+  // Apply by native index in one pass. A magnet keeps its selection until
+  // its visible layout is known, even across intervening checkpoints.
+  private func applyingSelection(to layout: [TorrentFile], policy: ResumePolicy?) -> [TorrentFile] {
+    guard let policy, !policy.priorities.isEmpty else { return layout }
+    return layout.map { file in
+      var selected = file
+      selected.priority = policy.priorities[file.index] ?? file.priority
+      return selected
+    }
+  }
+
+  /// Capture one queue revision without interleaving commands or event application.
+  package func checkpoint() throws -> LibraryProfile {
+    try checkOpen()
+    guard let engine = engine as? any RestoringEngine else { throw SessionError.invalidInput }
+    var profile = library
+    var seen = Set<String>()
+    for torrent in snapshot.torrents {
+      try Task.checkCancellation()
+      let id = torrent.id
+      let resume = try engine.checkpoint(id)
+      guard !resume.isEmpty, let key = torrent.hashes.profileKeys.first else {
+        throw SessionError.invalidInput
+      }
+      var record =
+        restored[id] ?? LibraryProfile.Record(id: key, metadata: originals[id], resume: resume)
+      guard seen.insert(record.id.lowercased()).inserted else { throw SessionError.invalidInput }
+      if record.imported != nil && record.originalResume == nil {
+        record.originalResume = record.resume
+      }
+      record.bookmark = grants[id]?.bookmark
+      record.resume = resume
+      var policy = ResumePolicy(torrent)
+      if torrent.files.isEmpty, let pending = record.policy {
+        policy.priorities = pending.priorities
+      }
+      record.policy = policy
+      profile.queue.append(record)
+    }
+    return profile
+  }
+
+  /// Admit the whole queue paused. A failed native operation retires this
+  /// fresh session, so no partially restored queue can be observed or saved.
+  package func restore(
+    _ profile: LibraryProfile, directories: [String: URL], useSavedBookmarks: Bool = false
+  ) throws {
+    try checkOpen()
+    guard nextID == 1, !reading, let engine = engine as? any RestoringEngine else {
+      throw SessionError.busy
+    }
+    var hashes = Set<Data>()
+    var keys = Set<String>()
+    let plans = try profile.queue.map { record in
+      try Task.checkCancellation()
+      guard keys.insert(record.id.lowercased()).inserted,
+        record.imported?.requiresPathMapping != true
+      else { throw SessionError.invalidInput }
+      let plan = try RestorePlan(
+        record: record, directory: directories[record.id], useSavedBookmarks: useSavedBookmarks,
+        engine: engine)
+      guard hashes.isDisjoint(with: plan.hashes.all) else { throw SessionError.invalidInput }
+      hashes.formUnion(plan.hashes.all)
+      return plan
+    }
+    do {
+      var start: [TorrentID] = []
+      for plan in plans {
+        try Task.checkCancellation()
+        let id = TorrentID(nextID)
+        nextID += 1
+        let layout = try engine.restore(
+          plan.source, resume: plan.record.resume, id: id, directory: plan.directory, stopped: true)
+        let policy = plan.policy
+        let files = applyingSelection(to: layout, policy: policy)
+        if files != layout { try engine.acceptMetadata(for: id, files: files) }
+        records[id] = TorrentSnapshot(
+          id: id, hashes: plan.hashes, isStopped: true,
+          state: files.isEmpty ? .fetchingMetadata : .checking, files: files,
+          name: plan.record.imported?.name ?? "", comment: plan.record.imported?.comment ?? "",
+          category: plan.record.category, tags: plan.record.tags)
+        order.append(id)
+        restored[id] = plan.record
+        restored[id]?.policy = policy
+        grants[id] = plan.grant
+        for hash in plan.hashes.all { owners[hash] = id }
+        if policy.downloadLimit != 0 || policy.uploadLimit != 0 {
+          try perform(.limits(download: policy.downloadLimit, upload: policy.uploadLimit), on: id)
+        }
+        if !plan.trackers.isEmpty { try perform(.trackers(plan.trackers), on: id) }
+        if !policy.stopped { start.append(id) }
+      }
+      for id in start { try perform(.start, on: id) }
+      try Task.checkCancellation()
+      library = profile
+      library.queue = []
+    } catch {
+      shutdown()
+      restored.removeAll()
+      records.removeAll()
+      owners.removeAll()
+      order.removeAll()
+      throw error
+    }
   }
 }

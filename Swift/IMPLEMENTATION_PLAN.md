@@ -1,6 +1,6 @@
 # Native macOS implementation plan
 
-**Current milestone** — Phase 1.5 is on `master`. Phase 2 passed local integration checks on `codex/swift-phase-2`. Hosted verification is pending. Phase 3 covers persistence and migration.
+**Current milestone** — Phase 3 persistence and migration passed local verification with generated profile copies. Phase 4 covers files and automation.
 
 **Goal** — Build a macOS-only Swift 6 application core and native desktop client. Keep libtorrent 2.1 as the engine. Maintain the existing Qt application as a working reference while the Swift client develops independently.
 
@@ -123,12 +123,31 @@ Starting without peers produced `stalledDL`. Stopping and requesting a recheck l
 
 Initial estimate of 2–4 weeks.
 
-- [ ] Benchmark versioned SwiftData schemas and migration using representative libraries. Record the store decision and recovery strategy.
-- [ ] Persist settings, torrent records, categories, tags, queue positions and resume data. Exercise periodic saves, interrupted writes and restart.
-- [ ] Import copies of [legacy profiles](../src/base/bittorrent/bencoderesumedatastorage.cpp) and [SQLite profiles](../src/base/bittorrent/dbresumedatastorage.cpp). Preserve qBittorrent-specific fields and report unsupported settings.
-- [ ] Test missing files, stale bookmarks, offline volumes and rollback. Keep the original store untouched.
+- [x] Benchmark versioned SwiftData schemas and migration using representative libraries. Record the store decision and recovery strategy.
+- [x] Persist settings, torrent records, categories, tags, queue positions and resume data. Exercise periodic saves, interrupted writes and restart.
+- [x] Import copies of [legacy profiles](../src/base/bittorrent/bencoderesumedatastorage.cpp) and [SQLite profiles](../src/base/bittorrent/dbresumedatastorage.cpp). Preserve qBittorrent-specific fields and report unsupported settings.
+- [x] Test missing files, stale bookmarks, offline volumes and rollback. Keep the original store untouched.
 
-**Exit** — A copied profile resumes correctly after restart. Verify field-level equivalence and unchanged source files after successful and interrupted imports.
+**Store evaluation (2026-12-23)** — The [SwiftData benchmark](Tests/TorrentCoreTests/ProfileBenchmark.swift) adds an optional category to ordered records. With `QBT_PROFILE_COUNT=10000`, migrating, fetching and checking 4 KiB records took 127.8 ms in Release.
+
+A separate local benchmark used the same schemas and five offline libtorrent checkpoints ranging from 876 to 87,573 bytes. Pending magnets accounted for 10% of rows. The remaining rows used 2 pieces (20%), 64 pieces (50%), 512 pieces (15%) or 4,096 pieces (5%). After migration, the benchmark changed categories and resume data on 1% of rows, saved, reopened and verified every field and byte. All six runs passed. The table shows medians from three fresh stores per size. The mix and timings may differ for real libraries.
+
+| Rows | Migrate, fetch and verify | Edit 1% and save |
+| ---: | ---: | ---: |
+| 1,000 | 12.3 ms | 2.5 ms |
+| 10,000 | 158.5 ms | 14.4 ms |
+
+**Store decision and recovery** — [Managed profiles](README.md#managed-profiles) use a versioned binary property list. This keeps queue state, metadata and checkpoints in one atomic replacement. The cost is rewriting the full archive on each save. New archives publish by hard link without overwriting an existing file. Version 1 upgrades in memory, including the SQLite stopped override. Version 2 retains the original imported resume bytes separately from new engine checkpoints. On failure preserve the last archive and retry from the untouched source copy into a new destination.
+
+**Restoration** — The managed session preflights grants, full identities and duplicate ownership. It admits the queue paused, applies priorities and limits, then starts only active transfers. It retains selections for pending magnets. A native admission failure closes the new session and clears partial state. Existing payloads are rehashed. The offline tests measured 0, 16,384 and 32,768 verified bytes after removing, truncating or retaining the same two-piece fixture.
+
+**Migration evidence** — [Field comparisons](Tests/TorrentCoreTests/MigrationTests.swift) cover both backends, earlier SQLite defaults, queue ordering, v2-only records, exact metadata, raw extensions and normalized qBittorrent fields. Pending SQLite WAL and rollback journal files block publication and remain unchanged. [Configuration tests](Tests/TorrentCoreTests/ProfileConfigurationTests.swift) cover Qt settings, unused categories and tags, pending files and unsupported values. [Restart tests](Tests/TorrentEngineTests/ProfileRestartTests.swift) include a transfer with the info dictionary stored separately as in Qt. They interrupt publication after staging, reject an unavailable destination, retry, edit queue order and limits, reopen and verify the payload. Both generated source copies remain byte-identical.
+
+**Recovery** — A temporary signed test host saved an app-scoped bookmark through `TorrentSession.add` and restored the managed archive on a new launch. Ejecting a disposable HFS+ image left it offline during restore. Remounting allowed recovery. Renaming the folder made the bookmark stale. Both failed restores left the queue empty and the archive byte-identical. Explicit reselection restored the transfer and the next save cleared the stale grant. These checks passed under both `/Volumes` and `/private/tmp` after a [directory validation fix](Sources/TorrentEngine/ManagedEngine.swift). The [regression test](Tests/TorrentEngineTests/ManagedRestoreTests.swift) covers the latter spelling. The signed [sandbox probe](README.md#sandbox-probe) also refused writes after permission removal, recovered when write access returned, restored 32 pieces and verified all 1,048,576 bytes.
+
+**Verification** — On Apple Silicon with macOS 27.3.1 and Swift 6.4.4, `./Swift/check.sh`, its `address` and `thread` variants and `xcrun swift test -c release` passed all 63 Swift Testing tests and the optional XCTest benchmark. The runs used `QBT_PROFILE_COUNT=10000` for Debug and Release and `1000` for each sanitizer. All six previously blocked loopback tests passed. Two additional runs of the Thread Sanitizer build passed. Strict lint, Release compilation, deployment target, linkage, bundled notices and ad hoc signing checks passed. OpenSSL remains uninstrumented.
+
+**Exit met locally** — Copied legacy and SQLite profiles resumed after restart. The tests verified field-level equivalence and unchanged sources after successful and interrupted imports. Follow up with sanitized real-world copies, physical removable drives and hosted CI. Credentials and unrecognized global settings are excluded. Embedded private keys abort import. Imported configuration and share rules remain inactive. Mapped files require Phase 4 path handling.
 
 ## Phase 4 — Files and automation
 

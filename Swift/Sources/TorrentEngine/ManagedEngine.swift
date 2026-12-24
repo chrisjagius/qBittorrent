@@ -5,11 +5,59 @@ import TorrentCore
 extension TorrentSession {
   /// Creates a headless session limited to explicit local peers.
   public static func loopback() -> TorrentSession { TorrentSession(engine: ManagedEngine()) }
+
+  /// A managed session for local verification with listeners and peers disabled.
+  package static func offline() -> TorrentSession {
+    TorrentSession(engine: ManagedEngine(offline: true))
+  }
 }
 
 // The session actor is the sole owner. Calls borrow the pointer synchronously,
 // and all strings, files and alerts are copied before returning to the actor.
-@safe private final class ManagedEngine: SessionEngine {
+@safe final class ManagedEngine: RestoringEngine {
+  private let offline: Bool
+
+  init(offline: Bool = false) { self.offline = offline }
+
+  func checkpoint(_ id: TorrentID) throws -> Data {
+    guard let manager = unsafe manager,
+      let resume = unsafe qbt_manager_copy_resume(manager, id.value)
+    else {
+      throw EngineError.nativeFailure
+    }
+    return resume as Data
+  }
+
+  func source(from resume: Data) throws -> TorrentSource {
+    guard let raw = qbt_copy_resume_source(resume as CFData) as Data? else {
+      throw EngineError.invalidResumeData
+    }
+    if raw.starts(with: "magnet:?".utf8) { return .magnet(String(decoding: raw, as: UTF8.self)) }
+    return .metadata(raw)
+  }
+
+  func policy(from resume: Data) throws -> ResumePolicy {
+    var values = QBTResumePolicy()
+    // The bridge writes this stack value synchronously and retains no pointer.
+    guard let bytes = unsafe qbt_copy_resume_priorities(resume as CFData, &values) as Data? else {
+      throw EngineError.invalidResumeData
+    }
+    var priorities: [Int: FilePriority] = [:]
+    for (index, raw) in bytes.enumerated() {
+      // Libtorrent's default value 4 maps to qBittorrent's normal priority.
+      priorities[index] = FilePriority(rawValue: raw) ?? .normal
+    }
+    return ResumePolicy(
+      stopped: values.stopped, downloadLimit: values.downloadLimit, uploadLimit: values.uploadLimit,
+      priorities: priorities)
+  }
+
+  func restore(_ source: TorrentSource, resume: Data, id: TorrentID, directory: URL, stopped: Bool)
+    throws -> [TorrentFile]
+  {
+    try admit(source, resume: resume, id: id, directory: directory, stopped: stopped)
+  }
+
   func identify(_ source: TorrentSource) throws -> InfoHashes {
     let identity =
       switch source {
@@ -33,7 +81,9 @@ extension TorrentSession {
 
   private func open() throws {
     if unsafe manager == nil {
-      guard let pointer = unsafe qbt_manager_create() else { throw EngineError.nativeFailure }
+      guard let pointer = unsafe qbt_manager_create(offline) else {
+        throw EngineError.nativeFailure
+      }
       unsafe manager = pointer
     }
   }
@@ -41,8 +91,16 @@ extension TorrentSession {
   func add(_ source: TorrentSource, id: TorrentID, directory: URL, stopped: Bool) throws
     -> [TorrentFile]
   {
-    let destination = try DirectoryID(directory)
-    guard !destinations.values.contains(destination) else { throw SessionError.invalidInput }
+    try admit(source, resume: nil, id: id, directory: directory, stopped: stopped)
+  }
+
+  private func admit(
+    _ source: TorrentSource, resume: Data?, id: TorrentID, directory: URL, stopped: Bool
+  ) throws -> [TorrentFile] {
+    let destination = try DirectoryID(directory, allowPayload: resume != nil)
+    guard !destinations.values.contains(where: destination.overlaps) else {
+      throw SessionError.invalidInput
+    }
     try open()
     guard let manager = unsafe manager else { throw EngineError.closed }
     let input: Data
@@ -57,10 +115,11 @@ extension TorrentSession {
     }
     let result = unsafe qbt_manager_add(
       manager, id.value, input as CFData, magnet,
-      directory.path(percentEncoded: false) as CFString, stopped)
+      directory.path(percentEncoded: false) as CFString, stopped, resume as CFData?)
     switch result {
     case .success: break
     case .metadata: throw EngineError.invalidMetadata
+    case .checkpoint: throw EngineError.invalidResumeData
     default: throw EngineError.nativeFailure
     }
     destinations[id] = destination
@@ -90,9 +149,12 @@ extension TorrentSession {
     return files
   }
 
-  func acceptMetadata(for id: TorrentID) throws {
+  func acceptMetadata(for id: TorrentID, files: [TorrentFile]) throws {
+    // Padding files are hidden from snapshots. Send only visible priorities
+    // in native order, and let the bridge reinsert the padding entries.
+    let priorities = Data(files.map { $0.priority.rawValue })
     guard let manager = unsafe manager,
-      unsafe qbt_command(manager, id.value, .acceptMetadata)
+      unsafe qbt_accept_metadata(manager, id.value, priorities as CFData)
     else {
       throw EngineError.nativeFailure
     }
@@ -109,13 +171,16 @@ extension TorrentSession {
     case .remove:
       success = unsafe qbt_command(manager, key, .remove)
       if success { destinations[id] = nil }
-    case .connectLoopback(let port): success = unsafe qbt_peer(manager, key, port)
+    case .connectLoopback(let port):
+      guard !offline else { throw SessionError.invalidInput }
+      success = unsafe qbt_peer(manager, key, port)
     case .priority(let index, let priority):
       guard let file = Int32(exactly: index) else { throw SessionError.invalidInput }
       success = unsafe qbt_priority(manager, key, file, priority.rawValue)
     case .limits(let download, let upload):
       success = unsafe qbt_limits(manager, key, download, upload)
     case .trackers(let trackers):
+      guard !offline || trackers.isEmpty else { throw SessionError.invalidInput }
       let urls = trackers.map { $0.url.absoluteString }
       success = unsafe qbt_trackers(manager, key, urls as CFArray)
     }
@@ -169,29 +234,41 @@ extension TorrentSession {
   }
 }
 
-// One caller-owned, empty directory per transfer. Compare device and inode so
+// One caller-owned, private directory per transfer. Compare device and inode so
 // case-insensitive spellings and trailing slashes cannot bypass exclusivity.
-private struct DirectoryID: Equatable {
+private struct DirectoryID {
   let device: UInt64
   let inode: UInt64
+  private let components: [String]
 
-  init(_ directory: URL) throws {
+  func overlaps(_ other: Self) -> Bool {
+    (device == other.device && inode == other.inode)
+      || components.starts(with: other.components) || other.components.starts(with: components)
+  }
+
+  init(_ directory: URL, allowPayload: Bool) throws {
     let path = directory.path(percentEncoded: false)
     guard directory.isFileURL, directory.host()?.isEmpty != false, path.hasPrefix("/"),
       !path.utf8.contains(0), !path.split(separator: "/").contains("..")
     else { throw SessionError.invalidInput }
 
     let files = FileManager.default
+    // Foundation can shorten /private/tmp to /tmp even without a symlink
+    // in the supplied path. Compare both spellings after standardization.
+    let standardized = directory.standardizedFileURL.path(percentEncoded: false)
     let resolved = directory.resolvingSymlinksInPath().path(percentEncoded: false)
-    guard resolved.split(separator: "/") == path.split(separator: "/") else {
+    guard resolved.split(separator: "/") == standardized.split(separator: "/") else {
       throw SessionError.invalidInput
     }
     let attributes = try files.attributesOfItem(atPath: path)
     guard attributes[.type] as? FileAttributeType == .typeDirectory,
       let device = attributes[.systemNumber] as? NSNumber,
       let inode = attributes[.systemFileNumber] as? NSNumber,
-      try files.contentsOfDirectory(atPath: path).isEmpty
+      try allowPayload || files.contentsOfDirectory(atPath: path).isEmpty
     else { throw SessionError.invalidInput }
+    // A restored tree may already have subdirectories. Reject either
+    // nesting order, conservatively treating names as case insensitive.
+    components = resolved.lowercased().split(separator: "/").map(String.init)
     self.device = device.uint64Value
     self.inode = inode.uint64Value
   }
