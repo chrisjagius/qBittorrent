@@ -85,12 +85,47 @@ A new transfer can use `add(_:bookmark:stopped:)` with an app-scoped bookmark. T
 
 Import stages an entire archive and publishes it only if the destination is absent. Later saves use atomic replacement. On an unknown version or a failed decode, preserve the existing file and import the original copy into a fresh location. Archive version 1 upgrades in memory on read. The next explicit save writes version 2.
 
-### Verify migration offline
+### Verify a profile copy offline
+
+Quit qBittorrent before copying anything. Keep the copy in a private directory outside the repository. Use ordinary files, with no symbolic or hard links. Do not pass the live profile or a download directory. The verifier uses only the paths you supply and cannot tell whether a folder is a copy.
+
+1. Copy the entire `BT_backup` folder, including `queue` if present, or copy the standalone `torrents.db` file. If SQLite still has a WAL or rollback journal, obtain a consistent backup before proceeding. Do not delete sidecars to force an import.
+2. Optionally copy `qBittorrent.ini` or `qBittorrent.conf`, any corresponding `_new` file and `categories.json` into a separate `config` folder. Omit `--config` to check only the transfer records.
+3. Build once from `Swift/` using the [dependency instructions](#building-the-dependencies). The verification itself runs offline.
+
+```sh
+./Scripts/build-libtorrent.sh
+xcrun swift build -c release --product verify-migration
+verify=.build/release/verify-migration
+copy="$HOME/qbt-profile-copy"
+```
+
+Choose the command for the copied storage format, adjusting `copy` to the location of your backup.
+
+```sh
+"$verify" --legacy "$copy/BT_backup" --config "$copy/config"
+```
+
+```sh
+"$verify" --sqlite "$copy/torrents.db" --config "$copy/config"
+```
+
+The [verifier](Sources/MigrationSupport/MigrationVerifier.swift) interrupts publication of a staged import, checks rollback, retries, saves an offline session and restores it in a fresh engine. It compares source file digests before and after the interruption and at the end. It checks record IDs, recorded queue positions, original resume and metadata bytes, categories, tags, stopped state, limits, priorities and preservation of imported settings. The verifier uses empty temporary download folders and ignores imported paths and bookmarks. It removes its private workspace on normal completion or handled failure.
+
+The report contains counts and diagnostics. It omits names, paths, hashes, raw field names and values. **Recorded complete pieces** counts the presence flags in the original resume records. Verifying the actual payload would require a separate recheck of downloaded files.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The supported records passed or help was requested. Review the unsupported field count before relying on the migration. |
+| 1 | Verification failed. Examples include missing or malformed inputs, pending transactions, unsupported file mappings, changed source files or a failed restart. |
+| 2 | Invalid arguments. Run `"$verify" --help` for usage. |
+
+### Run the generated migration tests
 
 The [restart tests](Tests/TorrentEngineTests/ProfileRestartTests.swift) import generated copies into the real engine with listeners and peers disabled. They interrupt publication, simulate a missing directory, restore two transfers, change queue order and limits, save again and verify a completed payload. The [native tests](Tests/TorrentEngineTests/ManagedRestoreTests.swift) also cover partial data, magnets, hybrid hashes and unsafe destinations.
 
 ```sh
-xcrun swift test --filter 'Profile|MigrationTests|SessionPersistenceTests|ManagedRestoreTests|BookmarkTests'
+xcrun swift test --filter 'Profile|Migration|ResumeInspectionTests|SessionPersistenceTests|ManagedRestoreTests|BookmarkTests'
 QBT_PROFILE_COUNT=10000 xcrun swift test --filter ProfileBenchmark
 ```
 
@@ -134,4 +169,5 @@ For a volume test, use an empty folder on a disposable disk image. After a succe
 - [TorrentEngine](Sources/TorrentEngine) implements the contract through a [Swift adapter](Sources/TorrentEngine/ManagedEngine.swift) owned by the session. Each [session executor](Sources/TorrentCore/SessionExecutor.swift) runs actor jobs on its own serial Dispatch queue. The session yields between bounded polls so shutdown and cancellation can proceed.
 - [CLibtorrent](Sources/CLibtorrent) contains the C++ boundary. It copies [borrowed alerts](https://www.libtorrent.org/reference-Session.html) before another drain. Returned Core Foundation data is retained for Swift. C++ exceptions stay inside the bridge.
 - [ProbeSupport](Sources/ProbeSupport) shares the generated fixture between tests and the sandbox host. The separate checkpoint probe accepts the synthetic single-file layout only. Restore validates the identity and piece count and imports only the completed-piece bitmap. The managed restore path independently hashes files and never trusts that bitmap.
+- [verify-migration](Sources/VerifyMigration) calls [MigrationSupport](Sources/MigrationSupport) to compare an explicit profile copy with its imported and restarted state. The command has no profile discovery or persistent output.
 - [Engineering standards](AGENTS.md) and the [implementation plan](IMPLEMENTATION_PLAN.md) track development and verification.

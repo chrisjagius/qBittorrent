@@ -147,7 +147,11 @@ A separate local benchmark used the same schemas and five offline libtorrent che
 
 **Verification** — On Apple Silicon with macOS 27.3.1 and Swift 6.4.4, `./Swift/check.sh`, its `address` and `thread` variants and `xcrun swift test -c release` passed all 63 Swift Testing tests and the optional XCTest benchmark. The runs used `QBT_PROFILE_COUNT=10000` for Debug and Release and `1000` for each sanitizer. All six previously blocked loopback tests passed. Two additional runs of the Thread Sanitizer build passed. Strict lint, Release compilation, deployment target, linkage, bundled notices and ad hoc signing checks passed. OpenSSL remains uninstrumented.
 
-**Exit met locally** — Copied legacy and SQLite profiles resumed after restart. The tests verified field-level equivalence and unchanged sources after successful and interrupted imports. Follow up with sanitized real-world copies, physical removable drives and hosted CI. Credentials and unrecognized global settings are excluded. Embedded private keys abort import. Imported configuration and share rules remain inactive. Mapped files require Phase 4 path handling.
+**Hosted verification** — The [Swift checks](https://github.com/chrisjagius/qBittorrent/actions/runs/51543191005) and [macOS builds and tests](https://github.com/chrisjagius/qBittorrent/actions/runs/51543191058) passed for `db3354427`. These runs predate the offline verifier.
+
+**Offline verifier** — [verify-migration](README.md#verify-a-profile-copy-offline) checks rollback, retry, checkpoint and restart against an explicit copy. The Release executable passed on disposable legacy and SQLite profiles with 1,000 records each, including 500 stopped transfers and 100 pending magnets. All 1,904 source files remained byte-identical. The verifier checks recorded progress without opening downloaded files. Locally, all 78 Swift Testing tests and the benchmark passed in Debug, Release, Address Sanitizer and Thread Sanitizer builds. The signed sandbox probe also passed.
+
+**Exit met locally** — Copied legacy and SQLite profiles resumed after restart. The tests verified field-level equivalence and unchanged sources after successful and interrupted imports. Follow up with sanitized real-world copies and physical removable drives. Credentials and unrecognized global settings are excluded. Embedded private keys abort import. Imported configuration and share rules remain inactive. Mapped files require Phase 4 path handling.
 
 ## Phase 4 — Files and automation
 

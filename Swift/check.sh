@@ -20,4 +20,6 @@ fi
 xcrun swift build --configuration release -Xswiftc -warnings-as-errors -Xcxx -Werror
 bin=$(xcrun swift build --configuration release --show-bin-path)
 ./Scripts/check-linkage.sh "$bin/SandboxProbe"
+./Scripts/check-linkage.sh "$bin/verify-migration"
+"$bin/verify-migration" --help > /dev/null
 xcrun swift test -Xswiftc -warnings-as-errors -Xcxx -Werror

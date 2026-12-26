@@ -61,6 +61,8 @@ typedef struct {
     bool stopped;
     int32_t downloadLimit;
     int32_t uploadLimit;
+    // Reported presence flags only. No payload has been verified.
+    int32_t recordedPieces;
 } QBTResumePolicy;
 // Writes policy on success and returns one priority byte per native index.
 CFDataRef _Nullable qbt_copy_resume_priorities(CFDataRef _Nonnull resume,

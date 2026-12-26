@@ -37,6 +37,7 @@ let package = Package(
   products: [
     .library(name: "TorrentCore", targets: ["TorrentCore"]),
     .library(name: "TorrentEngine", targets: ["TorrentEngine"]),
+    .executable(name: "verify-migration", targets: ["VerifyMigration"]),
   ],
   targets: [
     .target(name: "TorrentCore", swiftSettings: safetySettings),
@@ -52,10 +53,19 @@ let package = Package(
     .target(
       name: "TorrentEngine", dependencies: ["TorrentCore", "CLibtorrent"],
       swiftSettings: safetySettings),
+    .target(
+      name: "MigrationSupport", dependencies: ["TorrentCore", "TorrentEngine"],
+      swiftSettings: safetySettings),
+    .executableTarget(
+      name: "VerifyMigration", dependencies: ["MigrationSupport"], swiftSettings: safetySettings),
     .executableTarget(
       name: "SandboxProbe", dependencies: ["ProbeSupport"], swiftSettings: safetySettings),
     .target(
       name: "ProbeSupport", dependencies: ["TorrentEngine", "TorrentCore"],
+      swiftSettings: safetySettings),
+    .testTarget(
+      name: "MigrationSupportTests",
+      dependencies: ["MigrationSupport", "TorrentCore", "TorrentEngine", "ProbeSupport"],
       swiftSettings: safetySettings),
     .testTarget(
       name: "TorrentEngineTests", dependencies: ["TorrentCore", "TorrentEngine", "ProbeSupport"],

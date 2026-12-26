@@ -619,6 +619,7 @@ try
     policy->stopped = (saved.flags & lt::torrent_flags::paused) && !(saved.flags & lt::torrent_flags::auto_managed);
     policy->downloadLimit = std::max(0, saved.download_limit);
     policy->uploadLimit = std::max(0, saved.upload_limit);
+    policy->recordedPieces = saved.have_pieces.count();
     std::vector<UInt8> priorities;
     priorities.reserve(saved.file_priorities.size());
     for (const auto priority : saved.file_priorities)

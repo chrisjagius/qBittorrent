@@ -12,6 +12,27 @@ extension TorrentSession {
   }
 }
 
+package enum ResumeInspection {
+  /// Decode the policy and reported piece count without opening any payload files.
+  /// Only a recheck can verify the pieces on disk.
+  package static func read(_ resume: Data) throws -> (policy: ResumePolicy, recordedPieces: Int) {
+    var values = QBTResumePolicy()
+    // The bridge writes this stack value synchronously and retains no pointer.
+    guard let bytes = unsafe qbt_copy_resume_priorities(resume as CFData, &values) as Data? else {
+      throw EngineError.invalidResumeData
+    }
+    var priorities: [Int: FilePriority] = [:]
+    for (index, raw) in bytes.enumerated() {
+      // Libtorrent's default value 4 maps to qBittorrent's normal priority.
+      priorities[index] = FilePriority(rawValue: raw) ?? .normal
+    }
+    let policy = ResumePolicy(
+      stopped: values.stopped, downloadLimit: values.downloadLimit, uploadLimit: values.uploadLimit,
+      priorities: priorities)
+    return (policy, Int(values.recordedPieces))
+  }
+}
+
 // The session actor is the sole owner. Calls borrow the pointer synchronously,
 // and all strings, files and alerts are copied before returning to the actor.
 @safe final class ManagedEngine: RestoringEngine {
@@ -37,19 +58,7 @@ extension TorrentSession {
   }
 
   func policy(from resume: Data) throws -> ResumePolicy {
-    var values = QBTResumePolicy()
-    // The bridge writes this stack value synchronously and retains no pointer.
-    guard let bytes = unsafe qbt_copy_resume_priorities(resume as CFData, &values) as Data? else {
-      throw EngineError.invalidResumeData
-    }
-    var priorities: [Int: FilePriority] = [:]
-    for (index, raw) in bytes.enumerated() {
-      // Libtorrent's default value 4 maps to qBittorrent's normal priority.
-      priorities[index] = FilePriority(rawValue: raw) ?? .normal
-    }
-    return ResumePolicy(
-      stopped: values.stopped, downloadLimit: values.downloadLimit, uploadLimit: values.uploadLimit,
-      priorities: priorities)
+    try ResumeInspection.read(resume).policy
   }
 
   func restore(_ source: TorrentSource, resume: Data, id: TorrentID, directory: URL, stopped: Bool)

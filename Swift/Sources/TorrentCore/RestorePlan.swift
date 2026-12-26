@@ -3,7 +3,7 @@ import Foundation
 extension InfoHashes {
   /// The Qt client prefers the first 20 bytes of v2, with v1 as a hybrid alias.
   /// Full identities, never these storage keys, reserve session ownership.
-  var profileKeys: [String] {
+  package var profileKeys: [String] {
     [v2, v1].compactMap { hash in
       hash?.prefix(20).map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined()
     }
