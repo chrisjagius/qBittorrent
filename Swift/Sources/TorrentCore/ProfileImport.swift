@@ -14,22 +14,32 @@ extension ProfileStore {
   /// configuration directory have been read successfully. Returns names of
   /// unsupported fields. No imported file path grants access to payload files.
   public func importCopy(_ source: ImportSource, configuration: URL? = nil) throws -> Set<String> {
+    let report = try importCopyWithReport(source, configuration: configuration)
+    return report.torrentFields.union(report.settings)
+  }
+
+  // A SQLite extension column can have the same name as a skipped preference.
+  // Keep their origins distinct for verification, even when their names coincide.
+  package func importCopyWithReport(_ source: ImportSource, configuration: URL?) throws
+    -> (torrentFields: Set<String>, settings: Set<String>)
+  {
     try Task.checkCancellation()
-    var unsupported = Set<String>()
+    var torrentFields = Set<String>()
     let records: [LibraryProfile.Record]
     switch source {
-    case .legacy(let folder) where folder.isFileURL: records = try legacy(folder, &unsupported)
-    case .sqlite(let file) where file.isFileURL: records = try database(file, &unsupported)
+    case .legacy(let folder) where folder.isFileURL: records = try legacy(folder, &torrentFields)
+    case .sqlite(let file) where file.isFileURL: records = try database(file, &torrentFields)
     default: throw Failure.invalidRecord
     }
     var profile = LibraryProfile(
       categories: Set(records.map(\.category)).subtracting([""]).sorted(),
       tags: Set(records.flatMap(\.tags)).sorted(), queue: records)
+    var settings = Set<String>()
     if let configuration {
-      try ProfileConfiguration.merge(copy: configuration, into: &profile, unsupported: &unsupported)
+      try ProfileConfiguration.merge(copy: configuration, into: &profile, unsupported: &settings)
     }
     try publish(profile)
-    return unsupported
+    return (torrentFields, settings)
   }
 
   private func checkFile(_ file: URL) throws {

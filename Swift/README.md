@@ -67,6 +67,14 @@ let keys = try await store.recordIDs()
 
 Review the returned field names before restoring. The [importer](Sources/TorrentCore/ProfileImport.swift) retains original resume bytes, categories, tags, queue order, torrent metadata and qBittorrent fields. Credential-bearing and unrecognized global preferences are excluded. An embedded TLS private key aborts import. Imported paths, tracker lists, limits on sharing, automatic management rules and global preferences never enable access, discovery or automatic actions. Renamed files requiring path mappings are reported and cannot be restored yet.
 
+The [configuration importer](Sources/TorrentCore/ProfileConfiguration.swift) archives three file preferences. Invalid values stop import before publication. The remembered destination preference grants no filesystem access. Both deletion preferences remain inactive and require fresh confirmation before any future use.
+
+| Qt preference | Accepted values | Meaning |
+| --- | --- | --- |
+| `AddNewTorrentDialog/RememberLastSavePath` | `true`, `false` | Remember the last destination. Path history stays private. |
+| `Core/AutoDeleteAddedTorrentFile` | `Never`, `IfAdded`, `Always` | When to delete a source `.torrent` file. |
+| `Preferences/General/DeleteTorrentsFilesAsDefault` | `true`, `false` | Whether the removal dialog initially selects deletion of downloaded content. |
+
 ### Restore and checkpoint
 
 For each key, select an exclusive download directory. Existing regular files must match the torrent layout. Unrelated files, overlapping directories, symbolic links and multiply linked files are rejected. Keep the tree under exclusive control until shutdown. Libtorrent rechecks existing bytes and treats missing pieces as incomplete.
@@ -112,7 +120,16 @@ Choose the command for the copied storage format, adjusting `copy` to the locati
 
 The [verifier](Sources/MigrationSupport/MigrationVerifier.swift) interrupts publication of a staged import, checks rollback, retries, saves an offline session and restores it in a fresh engine. It compares source file digests before and after the interruption and at the end. It checks record IDs, recorded queue positions, original resume and metadata bytes, categories, tags, stopped state, limits, priorities and preservation of imported settings. The verifier uses empty temporary download folders and ignores imported paths and bookmarks. It removes its private workspace on normal completion or handled failure.
 
-The report contains counts and diagnostics. It omits names, paths, hashes, raw field names and values. **Recorded complete pieces** counts the presence flags in the original resume records. Verifying the actual payload would require a separate recheck of downloaded files.
+The verifier compares every archived setting with both restored sessions and the reopened checkpoint. It reports counts without names, paths, hashes, raw field names or values. **Recorded complete pieces** counts the presence flags in the original resume records. Verifying the actual payload would require a separate recheck of downloaded files.
+
+**Unsupported fields** adds the distinct skipped configuration keys and distinct unrecognized torrent fields. The same name in both sources counts once per source. Unrecognized torrent extensions are retained as raw fields. When settings are skipped, the [report](Sources/MigrationSupport/SkippedSettings.swift) separates them into four groups.
+
+| Group | Meaning |
+| --- | --- |
+| Deferred | Features planned for Phase 5 (services and networking), Phase 6 (desktop) or Phase 7 (RSS). Keep the copy for later migration. |
+| Intentionally excluded | Known sensitive settings, commands, path histories, acceptance flags and Qt migration bookkeeping. |
+| Obsolete Qt state | Window geometry, widget layout and other Qt presentation state. |
+| Unknown settings | Unclassified preferences or category options. Review these before relying on the migration. |
 
 | Exit code | Meaning |
 | --- | --- |

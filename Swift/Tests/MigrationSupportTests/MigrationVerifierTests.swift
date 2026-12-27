@@ -13,6 +13,11 @@ struct MigrationVerifierTests {
     try await VerificationFixture().run(sqlite: sqlite)
   }
 
+  @Test("Report skipped settings separately from same-named SQLite extensions")
+  func skippedSettings() async throws {
+    try await VerificationFixture().run(sqlite: true, extended: true)
+  }
+
   @Test("A failed import never reports success or discloses a source value")
   func rejected() async throws {
     try await VerificationFixture().run(sqlite: false, extra: "17:qBt-sslPrivateKey6:secret")
@@ -67,7 +72,7 @@ private actor VerificationFixture {
   private let root = URL.temporaryDirectory.appending(component: "secret-" + UUID().uuidString)
   private let files = FileManager.default
 
-  func run(sqlite: Bool, extra: String = "") async throws {
+  func run(sqlite: Bool, extra: String = "", extended: Bool = false) async throws {
     try files.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? files.removeItem(at: root) }
     let fixture = Fixture(pieceCount: 2)
@@ -79,13 +84,40 @@ private actor VerificationFixture {
     let transfer =
       Data((prefix + "13:file_priorityli6ee9:info-hash20:").utf8) + hash
       + Data("6:pausedi1e6:pieces2:".utf8) + Data([1, 0])
-    let settings = #"""
+    var settings = #"""
       [BitTorrent]
       Session\Tags=unused
-      Session\MaxActiveDownloads=8
+      Session\Port=45555
+      Session\SSL\Port=45556
+      Session\QueueingSystemEnabled=true
+      Session\StartPaused=false
+      [AddNewTorrentDialog]
+      RememberLastSavePath=true
+      [Core]
+      AutoDeleteAddedTorrentFile=Always
+      [Preferences]
+      General\DeleteTorrentsFilesAsDefault=true
+      General\Locale=en
       [secret]
       private=secret
       """#
+    if extended {
+      settings +=
+        "\n" + #"""
+          [Application]
+          FileLogger\Path=secret
+          [GUI]
+          StartUpWindowState=secret
+          Qt6\TransferList\HeaderState=secret
+          Qt6\secret=secret
+          [RSS]
+          AutoDownloader\SmartEpisodeFilter=secret
+          [Network]
+          Cookies=secret
+          [Preferences]
+          WebUI\Password_PBKDF2=secret
+          """#
+    }
     try Data(settings.utf8).write(to: root.appending(component: "qBittorrent.ini"))
     var args = ["--config", root.path(percentEncoded: false)]
     if sqlite {
@@ -101,6 +133,11 @@ private actor VerificationFixture {
             X'\(hex(transfer + Data("17:upload_rate_limiti123ee".utf8)))',X'\(hex(fixture.metadata))',0);
           INSERT INTO torrents VALUES ('\(other)',1,'','',X'\(hex(pending))',NULL,1);
           """)
+      if extended {
+        try makeDatabase(
+          database,
+          sql: #"ALTER TABLE torrents ADD COLUMN "GUI/StartUpWindowState" TEXT DEFAULT 'secret'"#)
+      }
       args += ["--sqlite", database.path(percentEncoded: false)]
     } else {
       let resume =
@@ -128,8 +165,22 @@ private actor VerificationFixture {
       #expect(result.message.contains("1 stopped"))
       #expect(result.message.contains("1 pending"))
       #expect(result.message.contains("Recorded complete pieces  1"))
-      #expect(result.message.contains("Unsupported fields  1"))
-      #expect(result.message.contains("Categories  1    Tags  2    Settings  1"))
+      if extended {
+        #expect(result.message.contains("Skipped settings  8    Unrecognized torrent fields  1"))
+        #expect(result.message.contains("Deferred  3    Phase 5  1    Phase 6  1    Phase 7  1"))
+        #expect(
+          result.message.contains(
+            "Intentionally excluded  2    Obsolete Qt state  1    Unknown settings  2"))
+        #expect(!result.message.contains("StartUpWindowState"))
+        #expect(!result.message.contains("Cookies"))
+      } else {
+        #expect(result.message.contains("Unsupported fields  1"))
+        #expect(result.message.contains("Unknown settings  1"))
+      }
+      #expect(
+        result.message.contains("Categories  1    Tags  2    Settings  8 (verified after restart)"))
+      #expect(!result.message.contains("45555"))
+      #expect(!result.message.contains("Always"))
     } else {
       #expect(result.status == 1)
       #expect(result.message.contains("FAIL"))

@@ -24,6 +24,9 @@ public actor TorrentSession {
 
   package init(engine: sending any SessionEngine) { self.engine = engine }
 
+  /// Imported preferences retained for future checkpoints. They never enable session behavior.
+  package var archivedSettings: [String: String] { library.settings }
+
   /// Returns a consistent view in queue order.
   public var snapshot: SessionSnapshot {
     let torrents = order.compactMap { records[$0] }

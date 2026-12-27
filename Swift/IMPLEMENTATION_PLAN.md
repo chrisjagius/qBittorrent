@@ -1,6 +1,6 @@
 # Native macOS implementation plan
 
-**Current milestone** — Phase 3 persistence and migration passed local verification with generated profile copies. Phase 4 covers files and automation.
+**Current milestone** — Phase 3 persistence and migration passed local verification with generated copies and a private legacy profile copy. Phase 4 covers files and automation.
 
 **Goal** — Build a macOS-only Swift 6 application core and native desktop client. Keep libtorrent 2.1 as the engine. Maintain the existing Qt application as a working reference while the Swift client develops independently.
 
@@ -151,7 +151,11 @@ A separate local benchmark used the same schemas and five offline libtorrent che
 
 **Offline verifier** — [verify-migration](README.md#verify-a-profile-copy-offline) checks rollback, retry, checkpoint and restart against an explicit copy. The Release executable passed on disposable legacy and SQLite profiles with 1,000 records each, including 500 stopped transfers and 100 pending magnets. All 1,904 source files remained byte-identical. The verifier checks recorded progress without opening downloaded files. Locally, all 78 Swift Testing tests and the benchmark passed in Debug, Release, Address Sanitizer and Thread Sanitizer builds. The signed sandbox probe also passed.
 
-**Exit met locally** — Copied legacy and SQLite profiles resumed after restart. The tests verified field-level equivalence and unchanged sources after successful and interrupted imports. Follow up with sanitized real-world copies and physical removable drives. Credentials and unrecognized global settings are excluded. Embedded private keys abort import. Imported configuration and share rules remain inactive. Mapped files require Phase 4 path handling.
+**File preferences and reporting** — The [importer](Sources/TorrentCore/ProfileConfiguration.swift) validates and archives the remember-destination flag, deletion mode for source torrent files and default selection for removing downloaded content. Both deletion choices require fresh confirmation before future use. The [verifier](README.md#verify-a-profile-copy-offline) compares archived preferences with both sessions and the reopened checkpoint. It reports deferred, intentionally excluded, obsolete Qt and unknown settings separately from torrent extensions. [Regression tests](Tests/MigrationSupportTests/MigrationVerifierTests.swift) cover both formats, report privacy and a SQLite column sharing a name with a preference.
+
+**Local follow-up** — A private read-only legacy copy passed rollback, import, checkpoint and offline restart. All eight expected settings matched the copied configuration and survived restart. Every skipped key was classified and the copy remained unchanged. No profile data was added to the repository. All 81 Swift Testing tests and the optional benchmark passed in Debug, Release and both sanitizer builds. The signed sandbox probe passed.
+
+**Exit met locally** — Copied legacy and SQLite profiles resumed after restart. The tests verified field-level equivalence and unchanged sources after successful and interrupted imports. Follow up with a real-world SQLite copy and physical removable drives. Credentials and unrecognized global settings are excluded. Embedded private keys abort import. Imported configuration and share rules remain inactive. Mapped files require Phase 4 path handling.
 
 ## Phase 4 — Files and automation
 

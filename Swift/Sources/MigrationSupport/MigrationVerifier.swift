@@ -76,7 +76,8 @@ actor MigrationVerifier {
     try checkUnchanged(input, before)
 
     let store = ProfileStore(archive)
-    let unsupported = try await store.importCopy(input.source, configuration: input.configuration)
+    let report = try await store.importCopyWithReport(
+      input.source, configuration: input.configuration)
     let imported = try await store.load()
     guard before.matches(imported) else {
       throw VerificationFailure(
@@ -95,11 +96,13 @@ actor MigrationVerifier {
       directories[record.id] = directory
     }
 
-    let first = try await restore(store, directories: directories, save: true)
+    let first = try await restore(
+      store, directories: directories, expectedSettings: imported.settings, save: true)
     let reopened = ProfileStore(archive)
     let saved = try await reopened.load()
     let pieces = try compare(imported, saved: saved, snapshot: first)
-    let second = try await restore(reopened, directories: directories, save: false)
+    let second = try await restore(
+      reopened, directories: directories, expectedSettings: imported.settings, save: false)
     guard first == second else {
       throw VerificationFailure("Session contents or queue order changed after restart.")
     }
@@ -113,12 +116,16 @@ actor MigrationVerifier {
     let total = transfers.count
     let stopped = transfers.count(where: \.isStopped)
     let pending = transfers.count { $0.state == .fetchingMetadata }
-    let configuration = input.configuration == nil ? "    No settings folder supplied" : ""
+    let configuration =
+      input.configuration == nil ? "    No settings folder supplied" : " (verified after restart)"
+    let skipped = report.settings.count
+    let extensions = report.torrentFields.count
+    let breakdown = skipped == 0 ? "" : "\n" + SkippedSettings(report.settings).summary
     return """
       PASS  \(backend) migration and offline restart
       \(total) \(total == 1 ? "torrent" : "torrents")    \(stopped) stopped    \(pending) pending metadata
       Categories  \(imported.categories.count)    Tags  \(imported.tags.count)    Settings  \(imported.settings.count)\(configuration)
-      Unsupported fields  \(unsupported.count)
+      Unsupported fields  \(skipped + extensions)    Skipped settings  \(skipped)    Unrecognized torrent fields  \(extensions)\(breakdown)
       Recorded complete pieces  \(pieces)    Download contents were not checked.
       Verified recorded queue order, identities, metadata, resume records, limits and priorities.
       Interrupted import rolled back. Source files unchanged  \(before.fileCount)
@@ -127,12 +134,16 @@ actor MigrationVerifier {
 
   // No listeners, peers, imported paths or stored bookmarks. Compare before polling
   // asynchronous recheck events so both snapshots describe the restored queue.
-  private func restore(_ store: ProfileStore, directories: [String: URL], save: Bool) async throws
-    -> SessionSnapshot
-  {
+  private func restore(
+    _ store: ProfileStore, directories: [String: URL], expectedSettings: [String: String],
+    save: Bool
+  ) async throws -> SessionSnapshot {
     let session = TorrentSession.offline()
     do {
       try await store.restore(into: session, directories: directories)
+      guard await session.archivedSettings == expectedSettings else {
+        throw VerificationFailure("Archived settings changed during session restore.")
+      }
       let snapshot = await session.snapshot
       if save { try await store.save(session) }
       await session.shutdown()

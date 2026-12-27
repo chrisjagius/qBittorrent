@@ -40,6 +40,59 @@ struct ProfileConfigurationTests {
     #expect(try Data(contentsOf: settings) == ini)
   }
 
+  @Test(arguments: ["Never", "IfAdded", "Always"], [true, false])
+  func archivesFilePreferences(mode: String, remember: Bool) async throws {
+    let root = URL.temporaryDirectory.appending(component: UUID().uuidString)
+    let backup = root.appending(component: "BT_backup")
+    let config = root.appending(component: "config")
+    let archive = root.appending(component: "archive")
+    try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: config, withIntermediateDirectories: false)
+    let file = config.appending(component: "qBittorrent.ini")
+    let ini = Data(
+      """
+      [AddNewTorrentDialog]
+      RememberLastSavePath=\(remember)
+      SavePathHistory=ignored
+      [Core]
+      AutoDeleteAddedTorrentFile=\(mode)
+      [Preferences]
+      General\\DeleteTorrentsFilesAsDefault=\(!remember)
+      """.utf8)
+    try ini.write(to: file)
+    let report = try await ProfileStore(archive).importCopy(.legacy(backup), configuration: config)
+    let reopened = try await ProfileStore(archive).load()
+    #expect(report == ["AddNewTorrentDialog/SavePathHistory"])
+    #expect(
+      reopened.settings == [
+        "AddNewTorrentDialog/RememberLastSavePath": String(remember),
+        "Core/AutoDeleteAddedTorrentFile": mode,
+        "Preferences/General/DeleteTorrentsFilesAsDefault": String(!remember),
+      ])
+    #expect(try Data(contentsOf: file) == ini)
+  }
+
+  @Test(arguments: [
+    "[AddNewTorrentDialog]\nRememberLastSavePath=yes",
+    "[Preferences]\nGeneral\\DeleteTorrentsFilesAsDefault=1",
+    "[Core]\nAutoDeleteAddedTorrentFile=",
+    "[Core]\nAutoDeleteAddedTorrentFile=always",
+    "[Core]\nAutoDeleteAddedTorrentFile=2",
+  ])
+  func invalidFilePreferencesPreventPublication(input: String) async throws {
+    let root = URL.temporaryDirectory.appending(component: UUID().uuidString)
+    let backup = root.appending(component: "BT_backup")
+    let archive = root.appending(component: "archive")
+    try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try Data(input.utf8).write(to: root.appending(component: "qBittorrent.conf"))
+    await #expect(throws: ProfileStore.Failure.invalidRecord) {
+      _ = try await ProfileStore(archive).importCopy(.legacy(backup), configuration: root)
+    }
+    #expect(!FileManager.default.fileExists(atPath: archive.path(percentEncoded: false)))
+  }
+
   @Test func retainsUnusedCategoryOptionsAndPendingSettings() async throws {
     let root = URL.temporaryDirectory.appending(component: UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

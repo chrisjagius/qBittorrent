@@ -34,6 +34,16 @@ enum ProfileConfiguration {
           if !tag.isEmpty { tags.insert(tag) }
         }
         profile.tags = tags.sorted()
+      case "AddNewTorrentDialog/RememberLastSavePath",
+        "Preferences/General/DeleteTorrentsFilesAsDefault":
+        let flag = try scalar(value)
+        guard flag == "true" || flag == "false" else { throw invalid }
+        profile.settings[key] = flag
+      case "Core/AutoDeleteAddedTorrentFile":
+        // Qt stores TorrentFileGuard::AutoDeleteMode by name. Import never authorizes deletion.
+        let mode = try scalar(value)
+        guard ["Never", "IfAdded", "Always"].contains(mode) else { throw invalid }
+        profile.settings[key] = mode
       case _ where archivalSettings.contains(key):
         profile.settings[key] = try scalar(value)
       default:
