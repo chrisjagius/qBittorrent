@@ -16,7 +16,7 @@ final class ScriptedEngine: SessionEngine {
     if case .magnet = source { return [] }
     return [TorrentFile(index: 0, path: "x", size: 12)]
   }
-  func acceptMetadata(for id: TorrentID) throws {}
+  func acceptMetadata(for id: TorrentID, files: [TorrentFile]) throws {}
   func move(_ ids: [TorrentID], _ direction: QueueMove) throws {}
   var expected: [TorrentCommand]?
   func perform(_ command: TorrentCommand, on id: TorrentID) throws {

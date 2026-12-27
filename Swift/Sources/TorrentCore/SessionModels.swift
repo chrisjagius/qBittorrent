@@ -32,6 +32,10 @@ public struct TorrentSnapshot: Identifiable, Sendable, Equatable {
   public internal(set) var isStopped: Bool
   public internal(set) var state: TorrentState
   public internal(set) var files: [TorrentFile]
+  public internal(set) var name = ""
+  public internal(set) var comment = ""
+  public internal(set) var category = ""
+  public internal(set) var tags: [String] = []
   public internal(set) var completedBytes: Int64 = 0
   public internal(set) var trackers: [Tracker] = []
   public internal(set) var downloadLimit: Int32 = 0
@@ -69,7 +73,7 @@ public enum TorrentState: Sendable {
 public enum QueueMove: Sendable, CaseIterable { case up, down, top, bottom }
 
 /// Values follow the qBittorrent download priority scale.
-public enum FilePriority: UInt8, Sendable {
+public enum FilePriority: UInt8, Codable, Sendable {
   case ignored = 0
   case normal = 1
   case high = 6
