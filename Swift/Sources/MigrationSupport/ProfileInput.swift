@@ -2,34 +2,60 @@ import CryptoKit
 import Foundation
 import SQLite3
 import TorrentCore
+import TorrentEngine
 
 /// Compare only filenames and digests in memory. None of these values belong in the report.
 struct InputSnapshot: Equatable, Sendable {
   fileprivate struct Record: Equatable, Sendable {
     let resume: SHA256.Digest
     let metadata: SHA256.Digest?
+    let embedded: SHA256.Digest?
   }
 
   fileprivate var records: [String: Record] = [:]
   fileprivate var files: [URL: SHA256.Digest] = [:]
   fileprivate var queued: [String] = []
+  private var pendingAliases: [Data: Data] = [:]
   var fileCount: Int { files.count }
   var recordIDs: Set<String> { Set(records.keys) }
 
   /// Verify original bytes immediately after import, before a native checkpoint replaces them.
   func matches(_ profile: LibraryProfile) -> Bool {
-    guard profile.queue.count == records.count,
-      profile.queue.lazy.map({ $0.id.lowercased() }).starts(with: queued)
-    else { return false }
     var remaining = records
+    var aliases: [String: String] = [:]
     for item in profile.queue {
-      guard let original = remaining.removeValue(forKey: item.id.lowercased()),
-        original.resume == SHA256.hash(data: item.resume),
-        original.metadata == item.metadata.map({ SHA256.hash(data: $0) }),
-        matchesQtFields(item)
+      let id = item.id.lowercased()
+      guard let original = remaining.removeValue(forKey: id),
+        original.resume == SHA256.hash(data: item.resume), matchesQtFields(item)
       else { return false }
+      var expected = original.metadata
+      // Derive the two storage keys independently with libtorrent. Account
+      // for every source record even when recovery shortened the queue.
+      if profile.queue.count < records.count,
+        let identity = try? identity(of: item),
+        let v2 = identity.v2, let v1 = identity.v1 ?? pendingAliases[v2]
+      {
+        let keys = InfoHashes(v1: v1, v2: v2).profileKeys
+        if id == keys[0], let old = remaining.removeValue(forKey: keys[1]) {
+          aliases[keys[1]] = id
+          if expected == nil && original.embedded == nil {
+            expected = old.metadata ?? old.embedded
+          }
+        }
+      }
+      guard expected == item.metadata.map({ SHA256.hash(data: $0) }) else { return false }
     }
-    return remaining.isEmpty
+    var seen = Set<String>()
+    let order = queued.map { aliases[$0] ?? $0 }.filter { seen.insert($0).inserted }
+    return remaining.isEmpty && profile.queue.lazy.map({ $0.id.lowercased() }).starts(with: order)
+  }
+
+  private func identity(of item: LibraryProfile.Record) throws -> TorrentIdentity {
+    if let metadata = item.metadata { return try TorrentIdentity(metadata: metadata) }
+    switch try ResumeInspection.source(from: item.resume) {
+    case .metadata(let data): return try TorrentIdentity(metadata: data)
+    case .magnet(let magnet): return try TorrentIdentity(magnet: magnet)
+    }
   }
 
   // Compare normalized values to the raw Qt fields retained during import.
@@ -52,14 +78,26 @@ struct InputSnapshot: Equatable, Sendable {
       && Data(tags.utf8) == (fields["qBt-tags"] ?? Data("le".utf8))
   }
 
-  fileprivate mutating func insert(_ id: String, resume: SHA256.Digest, metadata: SHA256.Digest?)
+  fileprivate mutating func insert(_ id: String, resume: Data, metadata: SHA256.Digest?)
     throws
   {
     // Qt uses an ASCII 40-character storage key even for v2 torrents.
     guard id.utf8.count == 40, id.allSatisfy({ $0.isASCII && $0.isHexDigit }),
       records[id.lowercased()] == nil
     else { throw ProfileInput.Failure.invalidRecordID }
-    records[id.lowercased()] = Record(resume: resume, metadata: metadata)
+    let embedded = metadata == nil ? try? ProfileStore.embeddedMetadata(in: resume) : nil
+    // An older pending magnet can be the only record with both full topics.
+    // Key this lookup by all 32 bytes, never just the Qt storage key.
+    if metadata == nil, embedded == nil,
+      case .magnet(let magnet) = try? ResumeInspection.source(from: resume),
+      let identity = try? TorrentIdentity(magnet: magnet),
+      let v1 = identity.v1, let v2 = identity.v2
+    {
+      pendingAliases[v2] = v1
+    }
+    records[id.lowercased()] = Record(
+      resume: SHA256.hash(data: resume), metadata: metadata,
+      embedded: embedded.map { SHA256.hash(data: $0) })
   }
 }
 
@@ -79,19 +117,20 @@ struct ProfileInput: Sendable {
     case .legacy(let root):
       let names = try contents(root)
       for name in names
-      where name == "queue" || name.hasSuffix(".torrent") || name.hasSuffix(".fastresume") {
+      where name == "queue" || ProfileStore.legacyID(in: name, suffix: ".torrent") != nil {
         let file = root.appending(component: name)
         result.files[file] = try digest(file)
       }
-      for name in names where name.hasSuffix(".fastresume") {
-        let id = String(name.dropLast(".fastresume".count))
-        guard let resume = result.files[root.appending(component: name)] else {
-          throw Failure.unsafePath
-        }
+      for name in names {
+        guard let id = ProfileStore.legacyID(in: name, suffix: ".fastresume") else { continue }
+        let file = root.appending(component: name)
+        try checkFile(file)
+        let resume = try Data(contentsOf: file)
         let metadata = result.files[root.appending(component: id + ".torrent")]
         // A zero-length metadata file represents a pending magnet.
         try result.insert(
           id, resume: resume, metadata: metadata == SHA256.hash(data: Data()) ? nil : metadata)
+        result.files[file] = result.records[id.lowercased()]?.resume
       }
       // Qt's queue can list only part of the library. Check each recognized
       // transfer once, without deriving an order for the unqueued remainder.
@@ -147,12 +186,16 @@ struct ProfileInput: Sendable {
     return try FileManager.default.contentsOfDirectory(atPath: path)
   }
 
-  private func digest(_ file: URL) throws -> SHA256.Digest {
+  private func checkFile(_ file: URL) throws {
     let attributes = try FileManager.default.attributesOfItem(
       atPath: file.path(percentEncoded: false))
     guard attributes[.type] as? FileAttributeType == .typeRegular,
       attributes[.referenceCount] as? NSNumber == 1
     else { throw Failure.unsafePath }
+  }
+
+  private func digest(_ file: URL) throws -> SHA256.Digest {
+    try checkFile(file)
     let handle = try FileHandle(forReadingFrom: file)
     defer { try? handle.close() }
     var hash = SHA256()
@@ -186,7 +229,7 @@ struct ProfileInput: Sendable {
     }
     guard let key = columns["torrent_id"], let resume = columns["libtorrent_resume_data"]
     else { throw Failure.invalidDatabase }
-    func digest(_ index: Int32) throws -> SHA256.Digest? {
+    func blob(_ index: Int32) throws -> Data? {
       guard let value = unsafe sqlite3_column_blob(statement, index) else {
         guard unsafe sqlite3_column_bytes(statement, index) == 0 else {
           throw Failure.invalidDatabase
@@ -194,7 +237,7 @@ struct ProfileInput: Sendable {
         return nil
       }
       let count = unsafe sqlite3_column_bytes(statement, index)
-      return unsafe SHA256.hash(data: Data(bytes: value, count: Int(count)))
+      return unsafe Data(bytes: value, count: Int(count))
     }
     while true {
       try Task.checkCancellation()
@@ -207,8 +250,9 @@ struct ProfileInput: Sendable {
         unsafe sqlite3_column_bytes(statement, key) == 40
       else { throw Failure.invalidRecordID }
       let id = unsafe String(cString: raw)
-      guard let bytes = try digest(resume) else { throw Failure.invalidDatabase }
-      try result.insert(id, resume: bytes, metadata: try columns["metadata"].flatMap(digest))
+      guard let bytes = try blob(resume) else { throw Failure.invalidDatabase }
+      let metadata = try columns["metadata"].flatMap(blob)
+      try result.insert(id, resume: bytes, metadata: metadata.map { SHA256.hash(data: $0) })
       result.queued.append(id.lowercased())
     }
   }

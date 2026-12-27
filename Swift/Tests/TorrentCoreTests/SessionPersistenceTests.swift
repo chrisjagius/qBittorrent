@@ -37,9 +37,13 @@ struct SessionPersistenceTests {
 private final class PersistentEngine: RestoringEngine {
   var sources: [TorrentID: Data] = [:]
   var awaitingMetadata = false
+  var priorities: [Int: FilePriority] = [0: .maximum]
   var failAt: TorrentID?
   var remainingCheckpoints: Int?
   func identify(_ source: TorrentSource) throws -> InfoHashes {
+    if case .magnet = source, awaitingMetadata {
+      return InfoHashes(v1: Data(repeating: 1, count: 20), v2: nil)
+    }
     guard case .metadata(let bytes) = source, let byte = bytes.first else {
       throw SessionError.invalidInput
     }
@@ -50,7 +54,7 @@ private final class PersistentEngine: RestoringEngine {
   {
     guard case .metadata(let data) = source else { throw SessionError.invalidInput }
     sources[id] = data
-    return awaitingMetadata ? [] : [TorrentFile(index: 0, path: "file", size: 2)]
+    return [TorrentFile(index: 0, path: "file", size: 2)]
   }
   func checkpoint(_ id: TorrentID) throws -> Data {
     if let remainingCheckpoints {
@@ -59,15 +63,22 @@ private final class PersistentEngine: RestoringEngine {
     }
     return try #require(sources[id])
   }
-  func source(from resume: Data) throws -> TorrentSource { .metadata(resume) }
+  func source(from resume: Data) throws -> TorrentSource {
+    awaitingMetadata
+      ? .magnet("magnet:?xt=urn:btih:" + String(repeating: "01", count: 20)) : .metadata(resume)
+  }
   func policy(from resume: Data) throws -> ResumePolicy {
-    ResumePolicy(stopped: false, downloadLimit: 100, uploadLimit: 101, priorities: [0: .maximum])
+    ResumePolicy(stopped: false, downloadLimit: 100, uploadLimit: 101, priorities: priorities)
   }
   func restore(_ source: TorrentSource, resume: Data, id: TorrentID, directory: URL, stopped: Bool)
     throws -> [TorrentFile]
   {
     #expect(stopped)
     if id == failAt { throw SessionError.invalidInput }
+    if case .magnet = source {
+      sources[id] = resume
+      return []
+    }
     return try add(source, id: id, directory: directory, stopped: stopped)
   }
   func acceptMetadata(for id: TorrentID, files: [TorrentFile]) throws {}
@@ -79,7 +90,10 @@ private final class PersistentEngine: RestoringEngine {
     return [
       .metadata(
         TorrentID(1), InfoHashes(v1: Data(repeating: 1, count: 20), v2: nil),
-        [TorrentFile(index: 0, path: "file", size: 2)])
+        [
+          TorrentFile(index: 0, path: "first", size: 2),
+          TorrentFile(index: 1, path: "second", size: 2),
+        ])
     ]
   }
   func shutdown() { sources = [:] }
@@ -224,21 +238,32 @@ extension SessionPersistenceTests {
 }
 
 extension SessionPersistenceTests {
-  @Test func retainPendingFileSelectionUntilMetadataArrives() async throws {
+  @Test("Restore a pending magnet before its two-file layout arrives", arguments: [true, false])
+  func retainPendingFileSelectionUntilMetadataArrives(partial: Bool) async throws {
+    let selection: [Int: FilePriority] = partial ? [0: .maximum] : [:]
+    let expected: [FilePriority] = partial ? [.maximum, .ignored] : [.normal, .normal]
     let engine = PersistentEngine()
     engine.awaitingMetadata = true
+    engine.priorities = selection
     let session = TorrentSession(engine: engine)
     let saved = LibraryProfile(queue: [.init(id: key(1), resume: Data([1]))])
     try await session.restore(saved, directories: [key(1): folder])
     let pending = try await session.checkpoint()
-    #expect(pending.queue.first?.policy?.priorities == [0: .maximum])
-    let event = try await session.nextEvent()
+    await session.shutdown()
+    #expect(pending.queue.first?.policy?.priorities == selection)
+
+    let restartedEngine = PersistentEngine()
+    restartedEngine.awaitingMetadata = true
+    let restarted = TorrentSession(engine: restartedEngine)
+    try await restarted.restore(pending, directories: [key(1): folder])
+    let event = try await restarted.nextEvent()
+    let checkpoint = try await restarted.checkpoint()
+    await restarted.shutdown()
     guard case .metadata(_, _, let files) = event else {
       Issue.record("Expected metadata")
       return
     }
-    #expect(files.first?.priority == .maximum)
-    #expect(await session.snapshot.torrents.first?.files.first?.priority == .maximum)
-    await session.shutdown()
+    #expect(files.map(\.priority) == expected)
+    #expect(checkpoint.queue.first?.policy?.priorities == [0: expected[0], 1: expected[1]])
   }
 }

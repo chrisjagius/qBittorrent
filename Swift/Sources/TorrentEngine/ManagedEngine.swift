@@ -13,6 +13,15 @@ extension TorrentSession {
 }
 
 package enum ResumeInspection {
+  /// Recover a torrent or magnet without creating a session.
+  package static func source(from resume: Data) throws -> TorrentSource {
+    guard let raw = qbt_copy_resume_source(resume as CFData) as Data? else {
+      throw EngineError.invalidResumeData
+    }
+    if raw.starts(with: "magnet:?".utf8) { return .magnet(String(decoding: raw, as: UTF8.self)) }
+    return .metadata(raw)
+  }
+
   /// Decode the policy and reported piece count without opening any payload files.
   /// Only a recheck can verify the pieces on disk.
   package static func read(_ resume: Data) throws -> (policy: ResumePolicy, recordedPieces: Int) {
@@ -50,11 +59,7 @@ package enum ResumeInspection {
   }
 
   func source(from resume: Data) throws -> TorrentSource {
-    guard let raw = qbt_copy_resume_source(resume as CFData) as Data? else {
-      throw EngineError.invalidResumeData
-    }
-    if raw.starts(with: "magnet:?".utf8) { return .magnet(String(decoding: raw, as: UTF8.self)) }
-    return .metadata(raw)
+    try ResumeInspection.source(from: resume)
   }
 
   func policy(from resume: Data) throws -> ResumePolicy {

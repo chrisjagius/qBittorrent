@@ -297,6 +297,16 @@ try
         try
         {
             auto saved = readCheckpoint(resume);
+            // Only discard a mapping if libtorrent already uses that exact
+            // path at the native index, including gaps for padding files.
+            for (const auto &[index, mappedPath] : saved.renamed_files)
+            {
+                if (!params.ti || (index < lt::file_index_t{0}) || (index >= params.ti->layout().end_file())
+                    || params.ti->layout().pad_file_at(index) || (params.ti->layout().file_path(index) != mappedPath))
+                {
+                    return QBTAddResultCheckpoint;
+                }
+            }
             const auto hashes = params.ti ? params.ti->info_hashes() : params.info_hashes;
             if (!matches(hashes, saved.info_hashes)
                 || (params.ti && !validDestination(*params.ti, path))

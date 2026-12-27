@@ -92,8 +92,6 @@ extension ImportedTorrent {
     }
     certificate = try value("qBt-sslCertificate", "ssl_certificate") ?? Data()
     dhParameters = try value("qBt-sslDhParams", "ssl_dh_params") ?? Data()
-    requiresPathMapping = try ResumeReader.list(source["mapped_files"]).contains { !$0.isEmpty }
-    if requiresPathMapping { unsupported.insert("mapped_files") }
     unsupported.formUnion(remaining)
   }
 }

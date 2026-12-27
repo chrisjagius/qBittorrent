@@ -14,6 +14,27 @@ struct ProfileInputTests {
     try test(root)
   }
 
+  @Test("Fingerprint only Qt record files, including orphaned metadata")
+  func legacyFilenames() throws {
+    try withCopy { root in
+      let input = ProfileInput(source: .legacy(root), configuration: nil)
+      try Data([1]).write(to: root.appending(component: id + ".fastresume"))
+      let orphan = root.appending(component: String(repeating: "cd", count: 20) + ".torrent")
+      try Data([2]).write(to: orphan)
+      let before = try input.snapshot()
+      #expect(before.recordIDs == [id])
+      #expect(before.fileCount == 2)
+      for suffix in [".torrent", ".fastresume"] {
+        for stem in ["._" + id, "." + id, "notes", String(repeating: "z", count: 40)] {
+          try Data([3]).write(to: root.appending(component: stem + suffix))
+        }
+      }
+      #expect(try input.snapshot() == before)
+      try Data([4]).write(to: orphan)
+      #expect(try input.snapshot() != before)
+    }
+  }
+
   @Test func legacyFilesAndSettings() throws {
     try withCopy { root in
       let input = ProfileInput(source: .legacy(root), configuration: root)

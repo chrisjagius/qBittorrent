@@ -65,7 +65,11 @@ let unsupported = try await store.importCopy(.legacy(backupCopy), configuration:
 let keys = try await store.recordIDs()
 ```
 
-Review the returned field names before restoring. The [importer](Sources/TorrentCore/ProfileImport.swift) retains original resume bytes, categories, tags, queue order, torrent metadata and qBittorrent fields. Credential-bearing and unrecognized global preferences are excluded. An embedded TLS private key aborts import. Imported paths, tracker lists, limits on sharing, automatic management rules and global preferences never enable access, discovery or automatic actions. Renamed files requiring path mappings are reported and cannot be restored yet.
+Review the returned field names before restoring. The [importer](Sources/TorrentCore/ProfileImport.swift) retains original resume bytes, categories, tags, queue order, torrent metadata and qBittorrent fields. Credential-bearing and unrecognized global preferences are excluded. An embedded TLS private key aborts import. Imported paths, tracker lists, limits on sharing, automatic management rules and global preferences never enable access, discovery or automatic actions.
+
+Legacy imports recognize only 40 hexadecimal digits followed by `.fastresume`. Unrelated files and macOS sidecars are ignored. If an interrupted Qt update left both storage keys for a hybrid torrent, the [import queue](Sources/TorrentCore/ImportQueue.swift) keeps its first position and the v2 record. It recovers matching metadata from the v1 record when necessary. Conflicting identities stop the import.
+
+A file mapping is accepted only when the path matches the original metadata byte for byte at the same native file index. Renames and unverifiable mappings block restoration. When a saved selection is nonempty, files omitted from it stay ignored even if the magnet receives its metadata after a restart. An empty selection keeps the default priorities.
 
 The [configuration importer](Sources/TorrentCore/ProfileConfiguration.swift) archives three file preferences. Invalid values stop import before publication. The remembered destination preference grants no filesystem access. Both deletion preferences remain inactive and require fresh confirmation before any future use.
 

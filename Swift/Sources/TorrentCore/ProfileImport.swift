@@ -24,13 +24,13 @@ extension ProfileStore {
     -> (torrentFields: Set<String>, settings: Set<String>)
   {
     try Task.checkCancellation()
-    var torrentFields = Set<String>()
-    let records: [LibraryProfile.Record]
+    let queue: ImportQueue
     switch source {
-    case .legacy(let folder) where folder.isFileURL: records = try legacy(folder, &torrentFields)
-    case .sqlite(let file) where file.isFileURL: records = try database(file, &torrentFields)
+    case .legacy(let folder) where folder.isFileURL: queue = try legacy(folder)
+    case .sqlite(let file) where file.isFileURL: queue = try database(file)
     default: throw Failure.invalidRecord
     }
+    let records = queue.entries.map(\.record)
     var profile = LibraryProfile(
       categories: Set(records.map(\.category)).subtracting([""]).sorted(),
       tags: Set(records.flatMap(\.tags)).sorted(), queue: records)
@@ -39,7 +39,7 @@ extension ProfileStore {
       try ProfileConfiguration.merge(copy: configuration, into: &profile, unsupported: &settings)
     }
     try publish(profile)
-    return (torrentFields, settings)
+    return (Set(queue.entries.flatMap(\.unsupported)), settings)
   }
 
   private func checkFile(_ file: URL) throws {
@@ -54,9 +54,15 @@ extension ProfileStore {
     return try Data(contentsOf: file)
   }
 
-  private func legacy(_ root: URL, _ unsupported: inout Set<String>) throws -> [LibraryProfile
-    .Record]
-  {
+  // Qt registers only 40-digit ASCII hex filenames. Ignore sidecars before opening files.
+  package static func legacyID(in filename: String, suffix: String) -> String? {
+    guard filename.hasSuffix(suffix) else { return nil }
+    let id = filename.dropLast(suffix.count)
+    guard id.utf8.count == 40, id.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+    return String(id)
+  }
+
+  private func legacy(_ root: URL) throws -> ImportQueue {
     let values = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
     guard values.isDirectory == true, values.isSymbolicLink == false else {
       throw Failure.invalidRecord
@@ -64,13 +70,10 @@ extension ProfileStore {
     let names = try FileManager.default.contentsOfDirectory(
       atPath: root.path(percentEncoded: false))
     let files = Set(names)
-    var ids = names.filter { $0.hasSuffix(".fastresume") }.map {
-      String($0.dropLast(".fastresume".count))
-    }.sorted()
+    var ids = names.compactMap { Self.legacyID(in: $0, suffix: ".fastresume") }.sorted()
     var positions: [String: Int] = [:]
     for (index, id) in ids.enumerated() {
-      guard id.utf8.count == 40, id.allSatisfy(\.isHexDigit),
-        positions.updateValue(index, forKey: id.lowercased()) == nil
+      guard positions.updateValue(index, forKey: id.lowercased()) == nil
       else { throw Failure.invalidRecord }
     }
     // Match loadQueue's swaps, including unqueued items displaced by a partial queue.
@@ -88,20 +91,19 @@ extension ProfileStore {
         next += 1
       }
     }
-    return try ids.map { id in
+    var queue = ImportQueue()
+    for id in ids {
       try Task.checkCancellation()
       let data = try read(root.appending(component: id + ".fastresume"))
-      var parser = ResumeReader(bytes: data)
       let name = id + ".torrent"
       let bytes = files.contains(name) ? try read(root.appending(component: name)) : Data()
       let metadata = bytes.isEmpty ? nil : bytes
-      return try parser.record(id: id, metadata: metadata, unsupported: &unsupported)
+      try queue.append(id: id, resume: data, metadata: metadata)
     }
+    return queue
   }
 
-  private func database(_ source: URL, _ unsupported: inout Set<String>) throws -> [LibraryProfile
-    .Record]
-  {
+  private func database(_ source: URL) throws -> ImportQueue {
     let path = source.path(percentEncoded: false)
     guard
       !["-wal", "-journal"].contains(where: { FileManager.default.fileExists(atPath: path + $0) })
@@ -141,11 +143,11 @@ extension ProfileStore {
       throw Failure.invalidRecord
     }
     defer { unsafe sqlite3_finalize(statement) }
-    var records: [LibraryProfile.Record] = []
+    var queue = ImportQueue()
     while true {
       try Task.checkCancellation()
       switch unsafe sqlite3_step(statement) {
-      case SQLITE_DONE: return records
+      case SQLITE_DONE: return queue
       case SQLITE_ROW: break
       default: throw Failure.invalidRecord
       }
@@ -172,10 +174,8 @@ extension ProfileStore {
       guard let resume = fields.removeValue(forKey: "libtorrent_resume_data") else {
         throw Failure.invalidRecord
       }
-      var reader = ResumeReader(bytes: resume)
       let metadata = fields.removeValue(forKey: "metadata").flatMap { $0.isEmpty ? nil : $0 }
-      records.append(
-        try reader.record(id: id, metadata: metadata, columns: fields, unsupported: &unsupported))
+      try queue.append(id: id, resume: resume, metadata: metadata, columns: fields)
     }
   }
 }

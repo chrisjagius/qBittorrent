@@ -28,6 +28,40 @@ struct MigrationVerifierTests {
     try await VerificationFixture().run(sqlite: false, extra: "12:mapped_filesl6:secrete")
   }
 
+  @Test(
+    "Check partial file selection independently of the saved checkpoint", arguments: [true, false])
+  func verifySelection(partial: Bool) async throws {
+    let selection = partial ? "13:file_priorityli7ee" : ""
+    let resume = Data(
+      "d11:file-format22:libtorrent resume file\(selection)9:info-hash20:aaaaaaaaaaaaaaaaaaaa6:pausedi1ee"
+        .utf8)
+    let record = LibraryProfile.Record(
+      id: String(repeating: "61", count: 20), resume: resume,
+      imported: ImportedTorrent(stopped: true))
+    let original = LibraryProfile(queue: [record])
+    var first = TorrentFile(index: 0, path: "first", size: 2)
+    first.priority = partial ? .maximum : .normal
+    let verifier = MigrationVerifier()
+    for priority in [FilePriority.normal, .ignored] {
+      var second = TorrentFile(index: 1, path: "second", size: 2)
+      second.priority = priority
+      let item = TorrentSnapshot(
+        id: TorrentID(1), hashes: InfoHashes(v1: Data(repeating: 97, count: 20), v2: nil),
+        isStopped: true, state: .checking, files: [first, second])
+      let snapshot = SessionSnapshot(torrents: [item])
+      var saved = original
+      saved.queue[0].policy = ResumePolicy(item)
+      saved.queue[0].originalResume = resume
+      if priority == (partial ? .ignored : .normal) {
+        #expect(try await verifier.compare(original, saved: saved, snapshot: snapshot) == 0)
+      } else {
+        await #expect(throws: VerificationFailure.self) {
+          try await verifier.compare(original, saved: saved, snapshot: snapshot)
+        }
+      }
+    }
+  }
+
   @Test("Detect policy drift, lost settings and replaced progress even when counts match")
   func drift() async throws {
     let resume = Data(

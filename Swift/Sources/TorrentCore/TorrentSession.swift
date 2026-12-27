@@ -230,9 +230,10 @@ extension TorrentSession {
   // its visible layout is known, even across intervening checkpoints.
   private func applyingSelection(to layout: [TorrentFile], policy: ResumePolicy?) -> [TorrentFile] {
     guard let policy, !policy.priorities.isEmpty else { return layout }
+    // Qt treats a nonempty selection as exhaustive, even if metadata reveals more files.
     return layout.map { file in
       var selected = file
-      selected.priority = policy.priorities[file.index] ?? file.priority
+      selected.priority = policy.priorities[file.index] ?? .ignored
       return selected
     }
   }

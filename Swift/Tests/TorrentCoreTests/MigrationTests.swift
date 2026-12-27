@@ -21,6 +21,30 @@ struct MigrationTests {
     try #require(process.terminationStatus == 0)
   }
 
+  @Test("Import only Qt resume filenames alongside AppleDouble and unrelated files")
+  func legacyFilenames() async throws {
+    let root = try temporaryCopy()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let key = String(repeating: "6A", count: 20)
+    let resume = Data("d9:info-hash20:jjjjjjjjjjjjjjjjjjjje".utf8)
+    try resume.write(to: root.appending(component: key + ".fastresume"))
+    let unrelated = [
+      "._" + key, "." + key, "notes", String(repeating: "z", count: 40),
+      String(key.dropLast()), key + "0",
+    ]
+    for stem in unrelated {
+      try Data([0]).write(to: root.appending(component: stem + ".fastresume"))
+    }
+    let store = ProfileStore(root.appending(component: "archive"))
+    _ = try await store.importCopy(.legacy(root))
+    let profile = try await store.load()
+    #expect(profile.queue.map(\.id) == [key.lowercased()])
+    #expect(profile.queue.first?.resume == resume)
+    for stem in unrelated {
+      #expect(try Data(contentsOf: root.appending(component: stem + ".fastresume")) == Data([0]))
+    }
+  }
+
   @Test(
     "Reject a pending SQLite transaction without changing the copy",
     arguments: ["-wal", "-journal"])

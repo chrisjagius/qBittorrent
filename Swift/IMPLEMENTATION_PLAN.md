@@ -155,7 +155,11 @@ A separate local benchmark used the same schemas and five offline libtorrent che
 
 **Local follow-up** — A private read-only legacy copy passed rollback, import, checkpoint and offline restart. All eight expected settings matched the copied configuration and survived restart. Every skipped key was classified and the copy remained unchanged. No profile data was added to the repository. All 81 Swift Testing tests and the optional benchmark passed in Debug, Release and both sanitizer builds. The signed sandbox probe passed.
 
-**Exit met locally** — Copied legacy and SQLite profiles resumed after restart. The tests verified field-level equivalence and unchanged sources after successful and interrupted imports. Follow up with a real-world SQLite copy and physical removable drives. Credentials and unrecognized global settings are excluded. Embedded private keys abort import. Imported configuration and share rules remain inactive. Mapped files require Phase 4 path handling.
+**Review fixes** — A [pending magnet](Tests/TorrentCoreTests/SessionPersistenceTests.swift) preserves a partial selection across restart, including files omitted from the selection. The importer and native engine accept [unchanged paths](Tests/TorrentEngineTests/MappedRestoreTests.swift) at the original file indices. Legacy scans ignore unrelated filenames. [Hybrid recovery tests](Tests/MigrationSupportTests/HybridImportTests.swift) exercise both storage formats and queue orders, metadata fallback, pending magnets and conflicting identities. The verifier checks the surviving resume bytes and queue order after consolidation.
+
+**Review verification** — All 94 Swift Testing tests and the XCTest benchmark passed locally in Debug, Release, Address Sanitizer and Thread Sanitizer builds. Strict lint and the signed sandbox probe passed. The Release verifier passed on 1,000-record legacy and SQLite fixtures and on the private read-only legacy copy, both with and without the copied settings. All source files remained unchanged.
+
+**Exit met locally** — Copied legacy and SQLite profiles resumed after restart. The tests verified field-level equivalence and unchanged sources after successful and interrupted imports. Follow up with a real-world SQLite copy and physical removable drives. Credentials and unrecognized global settings are excluded. Embedded private keys abort import. Imported configuration and share rules remain inactive. Renamed or unverifiable paths still require Phase 4 handling.
 
 ## Phase 4 — Files and automation
 

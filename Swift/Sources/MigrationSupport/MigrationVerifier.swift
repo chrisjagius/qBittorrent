@@ -170,12 +170,13 @@ actor MigrationVerifier {
       pieces += inspection.recordedPieces
       var policy = inspection.policy
       if let stopped = record.imported?.stopped { policy.stopped = stopped }
+      let fallback: FilePriority = policy.priorities.isEmpty ? .normal : .ignored
       guard torrent.hashes.profileKeys.contains(record.id),
         torrent.category == record.category, torrent.tags == record.tags,
         torrent.name == record.imported?.name, torrent.comment == record.imported?.comment,
         torrent.isStopped == policy.stopped, torrent.downloadLimit == policy.downloadLimit,
         torrent.uploadLimit == policy.uploadLimit, torrent.trackers.isEmpty,
-        torrent.files.allSatisfy({ $0.priority == (policy.priorities[$0.index] ?? .normal) })
+        torrent.files.allSatisfy({ $0.priority == (policy.priorities[$0.index] ?? fallback) })
       else {
         throw VerificationFailure(
           "Identity or transfer settings changed at queue position \(index + 1).")
